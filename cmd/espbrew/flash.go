@@ -136,6 +136,16 @@ var detectedFlashFiles []project.FlashFile
 // the flasher falls back to its default behavior.
 var detectedChip chips.Chip
 
+// detectedRustAppOnly is set during project autodetection when the discovered
+// project is a Rust no_std ESP project (esp-hal). Such projects ship a single
+// standalone app ELF that is meant to run under the target's *existing* 2nd
+// stage bootloader and partition table — exactly like `espflash flash` treats
+// them. We therefore flash them as an app-only image at the app offset instead
+// of merging a generic esp-download bootloader + partition table (which the
+// target's bootloader is not guaranteed to be compatible with). This is what
+// makes an S3-BOX-3 (and any Rust board) flash the same way espflash does.
+var detectedRustAppOnly bool
+
 // detectedDiagram holds the project's Wokwi diagram.json (board + peripherals)
 // discovered during project autodetection. When flashing a Wokwi board it is
 // sent to the leader so the simulation uses the board-specific diagram instead
@@ -179,6 +189,16 @@ func detectAndPopulate(args []string) {
 		return
 	}
 	log.Info().Str("type", string(projType)).Str("dir", cwd).Msg("Auto-detected project")
+
+	// Rust no_std projects are standalone app images (like `espflash flash`
+	// treats them): flash them app-only at the app offset, relying on the
+	// target's existing bootloader + partition table. ESP-IDF / TinyGo projects
+	// ship their own bootloader + partition table, so they keep the full-image
+	// (merged) path below.
+	detectedRustAppOnly = (projType == project.ProjectTypeRustESP)
+	if detectedRustAppOnly {
+		log.Info().Msg("Rust no_std project: will flash app-only image (existing bootloader)")
+	}
 
 	// Identify the chip so the detected ELF is converted to the correct
 	// ESP-IDF image format when flashing locally. This mirrors what the
@@ -398,7 +418,38 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 		// could not be auto-detected. Chip revision is irrelevant for C3.
 		chip = chips.ChipESP32C3
 	}
-	converted, err := flashlib.ConvertELFToFlashImage(data, chip, 0)
+
+	var converted []byte
+	// Rust no_std projects are standalone app images: flash them app-only at
+	// the app offset so the target's existing bootloader finds them (matches
+	// `espflash flash`). ESP-IDF / TinyGo projects keep the full merged image
+	// (bootloader + partition table + app) which carries its own absolute
+	// offsets and is flashed at 0.
+	if detectedRustAppOnly {
+		converted, err = flashlib.ConvertELFToAppImage(data, chip, 0)
+		if err != nil {
+			return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
+		}
+		// NOTE: this is the byte payload that actually gets uploaded/relayed to
+		// the flasher. It MUST be the converted app-only image, not the raw
+		// ELF. Writing the raw ELF at the app offset would place the ELF's
+		// segments (which live at virtual addresses like 0x4006xxxx / 0x3fcxxx
+		// / 0x4200xxxx) at 0x10000, corrupting the image — this is exactly the
+		// "bootloader/partition table not placed properly for S3" symptom.
+		payload.data = converted
+		payload.offset = flashlib.PresetOffsetApp // standalone app: flash at app offset
+		payload.erase = true                      // erase only the app region, keep bootloader
+		payload.converted = true
+		log.Info().
+			Int("original_bytes", len(data)).
+			Int("converted_bytes", len(converted)).
+			Int("size_reduction_x", len(data)/len(converted)).
+			Str("chip", chip.String()).
+			Msg("Converted ELF to app-only flash image (Rust project)")
+		return payload, nil
+	}
+
+	converted, err = flashlib.ConvertELFToFlashImage(data, chip, 0)
 	if err != nil {
 		return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 	}
@@ -462,20 +513,41 @@ func runFlashRemote(args []string) error {
 			// given). Chip revision is irrelevant for C3.
 			chip = chips.ChipESP32C3
 		}
-		converted, err := flashlib.ConvertELFToFlashImage(firmwareData, chip, 0)
-		if err != nil {
-			return fmt.Errorf("convert ELF to flash image: %w", err)
+
+		var converted []byte
+		// Rust no_std projects are standalone app images: flash them app-only
+		// at the app offset so the target's existing bootloader finds them
+		// (matches `espflash flash`). Other project types keep the full merged
+		// image (bootloader + partition table + app) flashed at offset 0.
+		if detectedRustAppOnly {
+			converted, err = flashlib.ConvertELFToAppImage(firmwareData, chip, 0)
+			if err != nil {
+				return fmt.Errorf("convert ELF to flash image: %w", err)
+			}
+			uploadOffset = flashlib.PresetOffsetApp // standalone app: flash at app offset
+			flashErase = true                       // erase only the app region, keep bootloader
+			log.Info().
+				Int("original_bytes", len(firmwareData)).
+				Int("converted_bytes", len(converted)).
+				Int("size_reduction_x", len(firmwareData)/len(converted)).
+				Str("chip", chip.String()).
+				Msg("Converted ELF to app-only flash image (Rust project)")
+		} else {
+			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, 0)
+			if err != nil {
+				return fmt.Errorf("convert ELF to flash image: %w", err)
+			}
+			uploadOffset = 0  // the flattened image already carries absolute offsets
+			flashErase = true // full image (bootloader+partitions+app): start from a clean slate
+			log.Info().
+				Int("original_bytes", len(firmwareData)).
+				Int("converted_bytes", len(converted)).
+				Int("size_reduction_x", len(firmwareData)/len(converted)).
+				Str("chip", chip.String()).
+				Msg("Converted ELF to compact flash image")
 		}
 		uploadData = converted
 		uploadName = strings.TrimSuffix(uploadName, filepath.Ext(uploadName)) + ".bin"
-		uploadOffset = 0  // the flattened image already carries absolute offsets
-		flashErase = true // full image (bootloader+partitions+app): start from a clean slate
-		log.Info().
-			Int("original_bytes", len(firmwareData)).
-			Int("converted_bytes", len(converted)).
-			Int("size_reduction_x", len(firmwareData)/len(converted)).
-			Str("chip", chip.String()).
-			Msg("Converted ELF to compact flash image")
 	}
 
 	// Resolve device from inventory if --device specified
@@ -875,38 +947,67 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 
 	log.Info().Int("images", len(images)).Msg("Multi-image flash mode")
 
+	// Resolve each image: convert ELF files to compact flash images so we flash
+	// only the flashable bytes instead of the whole ELF. The raw ELF is
+	// dominated by debug info and symbol tables (and its segments live at
+	// virtual addresses, not flash offsets), so writing it verbatim at the
+	// partition offset corrupts the image. Raw .bin files pass through
+	// unchanged. This mirrors the remote path (runFlashRemote) so a bare
+	// `espbrew flash` in an ESP project behaves identically.
+	//
+	// A Rust no_std project is a standalone app image: convertELFToAppImage
+	// yields the app-only image that the target's existing bootloader finds at
+	// the app offset. An ESP-IDF / TinyGo project keeps the full merged image
+	// (bootloader + partition table + app) which carries its own absolute
+	// offsets.
+	resolved := make([]flashImagePayload, 0, len(images))
 	totalSize := 0
 	for _, img := range images {
-		data, err := os.ReadFile(img.path)
+		payload, err := resolveFlashImage(img.path)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", img.name, err)
 		}
-		totalSize += len(data)
+		// A raw .bin has no absolute offsets of its own, so flash it at the
+		// partition offset the caller chose (img.offset); a converted ELF
+		// already carries its absolute offsets, so flash it at payload.offset.
+		offset := img.offset
+		if payload.converted {
+			offset = payload.offset
+		}
+		resolved = append(resolved, flashImagePayload{
+			data:      payload.data,
+			name:      payload.name,
+			offset:    offset,
+			erase:     payload.erase,
+			converted: payload.converted,
+		})
+		totalSize += len(payload.data)
 	}
 
 	log.Info().Int("total_bytes", totalSize).Msg("Multi-image flash")
 
 	flasher := flashlib.NewFlasher(opts)
 
-	for _, img := range images {
-		data, err := os.ReadFile(img.path)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", img.name, err)
-		}
-
-		log.Info().Str("image", img.name).Str("path", img.path).Int("offset", img.offset).Int("bytes", len(data)).Msg("Flashing")
+	for _, payload := range resolved {
+		log.Info().
+			Str("image", payload.name).
+			Str("path", payload.name).
+			Int("offset", payload.offset).
+			Int("bytes", len(payload.data)).
+			Bool("converted", payload.converted).
+			Msg("Flashing")
 
 		progress := make(chan int, 10)
 		go func() {
 			for pct := range progress {
-				log.Info().Str("image", img.name).Int("progress", pct).Msg("Flashing")
+				log.Info().Str("image", payload.name).Int("progress", pct).Msg("Flashing")
 			}
 		}()
 
 		req := &flashlib.FlashRequest{
 			Port:     flashOpts.port,
-			Firmware: data,
-			Offset:   img.offset,
+			Firmware: payload.data,
+			Offset:   payload.offset,
 			Progress: progress,
 			Chip:     resolveFlashChip(),
 		}
@@ -915,10 +1016,10 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 		close(progress)
 
 		if !result.Success {
-			return fmt.Errorf("%s flash failed: %w", img.name, result.Error)
+			return fmt.Errorf("%s flash failed: %w", payload.name, result.Error)
 		}
 
-		log.Info().Str("image", img.name).Msg("Flashed successfully")
+		log.Info().Str("image", payload.name).Msg("Flashed successfully")
 	}
 
 	log.Info().Msg("All images flashed successfully")
@@ -1282,14 +1383,26 @@ func runFlashRemoteMultiImage() error {
 			// is explicitly set (the server resolves it); otherwise send the
 			// resolved path, which covers --device, --port, and auto-detect
 			// (no selector): the client picked a board and must address it by path.
+			//
+			// Offset: a converted ELF image is a single merged blob that already
+			// carries its parts at their absolute flash offsets (bootloader /
+			// partitions / app), so it flashes at 0 (or the Rust app offset). A
+			// raw .bin image has no absolute offsets of its own, so it must be
+			// flashed at the real partition offset from flash_args (img.offset)
+			// — using payload.offset here would flash every .bin at 0, colliding
+			// bootloader/partitions/app. This is the bug that made auto-detect
+			// (multi-image) flashes corrupt the image.
+			flashOffset := img.offset
+			if payload.converted {
+				flashOffset = payload.offset
+			}
+
 			submitReq := cluster.FlashSubmitRequest{
 				FileID:   uploadResp.FileID,
 				ClientID: "espbrew-cli",
-				// For a converted ELF the image already carries its absolute
-				// offsets, so flash at 0; otherwise honour the preset offset.
-				Offset:  payload.offset,
-				Erase:   payload.erase,
-				Diagram: detectedDiagram,
+				Offset:   flashOffset,
+				Erase:    payload.erase,
+				Diagram:  detectedDiagram,
 			}
 			if flashOpts.filterAlias != "" {
 				submitReq.DeviceAlias = flashOpts.filterAlias
