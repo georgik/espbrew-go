@@ -244,6 +244,88 @@ func ConvertELFToAppImage(elfData []byte, chip chips.Chip, revision int) ([]byte
 	return nil, fmt.Errorf("ELF produced no app image part")
 }
 
+// partitionTableImageOffset is the flash offset of the partition table in the
+// standard ESP32 split flash layout (bootloader / partition-table / app). It is
+// the offset we flash a partition-table + app blob at so the target's existing
+// bootloader keeps running while the table and app are rewritten.
+const partitionTableImageOffset = 0x8000
+
+// ConvertELFToPartitionAndAppImage converts an ELF into a contiguous "flash
+// blob" containing the partition table and the application image, with the
+// bootloader omitted.
+//
+// The two parts are placed at their real flash offsets relative to the upload
+// start (partition table at 0x8000, app at 0x10000) and the whole blob is
+// flashed at offset 0x8000, so:
+//
+//	partition_table @ 0x8000 (start of blob)
+//	... 0xFF padding ...
+//	app             @ 0x10000
+//
+// This re-flashes the partition table (fixing a stale or wrong one) and the app
+// image, while leaving the existing 2nd-stage bootloader untouched. It is the
+// right choice for Rust no_std projects whose bootloader is not guaranteed to
+// be compatible with a generic esp-download bootloader (e.g. the ESP32-S3-BOX-3,
+// with its PSRAM and specific flash/WiFi hardware): we keep the known-good
+// bootloader but still ship a correct 4 MB partition table, so the chip boots
+// instead of aborting on a "partition 2 invalid - size 0xfa0000 exceeds flash
+// chip size 0x400000" error.
+func ConvertELFToPartitionAndAppImage(elfData []byte, chip chips.Chip, revision int) ([]byte, error) {
+	multi, err := ConvertELFToESPImage(elfData, chip, revision)
+	if err != nil {
+		return nil, err
+	}
+	parts, err := ParseMultiPartImage(multi)
+	if err != nil {
+		return nil, err
+	}
+
+	// Keep only the partition table and app parts; drop the bootloader.
+	// Rebase every kept part so the blob is relative to the upload offset
+	// (0x8000): the partition table starts at blob offset 0 and the app at
+	// 0x8000, so flashing the blob at chip offset 0x8000 lands each part at
+	// its true flash offset.
+	const uploadOffset = partitionTableImageOffset
+	var wanted []ImagePart
+	for _, p := range parts {
+		if p.Offset == partitionTableImageOffset || p.Offset == appImageOffset {
+			wanted = append(wanted, ImagePart{
+				Offset: p.Offset - uploadOffset,
+				Data:   p.Data,
+			})
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, fmt.Errorf("ELF produced no partition table or app part")
+	}
+
+	// Build a contiguous, 0xFF-padded blob covering from offset 0 to the
+	// highest part end (relative to the upload offset).
+	var end uint32
+	for _, p := range wanted {
+		e := p.Offset + uint32(len(p.Data))
+		if e > end {
+			end = e
+		}
+	}
+	if end == 0 {
+		return nil, fmt.Errorf("ELF produced an empty flash image")
+	}
+
+	blob := make([]byte, end)
+	for i := range blob {
+		blob[i] = 0xFF
+	}
+	for _, p := range wanted {
+		if uint32(len(p.Data)) == 0 {
+			continue
+		}
+		copy(blob[p.Offset:p.Offset+uint32(len(p.Data))], p.Data)
+	}
+
+	return blob, nil
+}
+
 // ParseMultiPartImage parses the multi-part image format returned by ConvertELFToESPImage
 // Format: [offset(4) + length(4) + data] repeated for each part
 func ParseMultiPartImage(data []byte) ([]ImagePart, error) {

@@ -136,15 +136,18 @@ var detectedFlashFiles []project.FlashFile
 // the flasher falls back to its default behavior.
 var detectedChip chips.Chip
 
-// detectedRustAppOnly is set during project autodetection when the discovered
+// detectedRustPartAndApp is set during project autodetection when the discovered
 // project is a Rust no_std ESP project (esp-hal). Such projects ship a single
-// standalone app ELF that is meant to run under the target's *existing* 2nd
-// stage bootloader and partition table — exactly like `espflash flash` treats
-// them. We therefore flash them as an app-only image at the app offset instead
-// of merging a generic esp-download bootloader + partition table (which the
-// target's bootloader is not guaranteed to be compatible with). This is what
-// makes an S3-BOX-3 (and any Rust board) flash the same way espflash does.
-var detectedRustAppOnly bool
+// standalone app ELF that runs under the target's *existing* 2nd-stage
+// bootloader, but the chip still needs a *correct* partition table (4 MB for
+// the S3-BOX-3) to boot. We therefore flash the partition table + app together
+// at the partition offset, reusing the target's existing bootloader rather than
+// merging a generic esp-download bootloader + partition table (which the target's
+// bootloader is not guaranteed to be compatible with). This fixes the
+// "partition 2 invalid - size 0xfa0000 exceeds flash chip size 0x400000" boot
+// error on the S3-BOX-3 (whose stale 16 MB partition table is re-flashed as a
+// correct 4 MB one) while leaving the known-good bootloader untouched.
+var detectedRustPartAndApp bool
 
 // detectedDiagram holds the project's Wokwi diagram.json (board + peripherals)
 // discovered during project autodetection. When flashing a Wokwi board it is
@@ -195,9 +198,9 @@ func detectAndPopulate(args []string) {
 	// target's existing bootloader + partition table. ESP-IDF / TinyGo projects
 	// ship their own bootloader + partition table, so they keep the full-image
 	// (merged) path below.
-	detectedRustAppOnly = (projType == project.ProjectTypeRustESP)
-	if detectedRustAppOnly {
-		log.Info().Msg("Rust no_std project: will flash app-only image (existing bootloader)")
+	detectedRustPartAndApp = (projType == project.ProjectTypeRustESP)
+	if detectedRustPartAndApp {
+		log.Info().Msg("Rust no_std project: will flash partition table + app (preserve existing bootloader)")
 	}
 
 	// Identify the chip so the detected ELF is converted to the correct
@@ -420,32 +423,34 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 	}
 
 	var converted []byte
-	// Rust no_std projects are standalone app images: flash them app-only at
-	// the app offset so the target's existing bootloader finds them (matches
-	// `espflash flash`). ESP-IDF / TinyGo projects keep the full merged image
-	// (bootloader + partition table + app) which carries its own absolute
+	// Rust no_std projects need a *correct* partition table to boot, so flash
+	// the partition table + app together at the partition offset. The target's
+	// existing bootloader is reused (it is not merged from a generic
+	// esp-download image, which it may not be compatible with). This fixes the
+	// "partition 2 invalid" boot error on the S3-BOX-3 while keeping its
+	// known-good bootloader. ESP-IDF / TinyGo projects keep the full merged
+	// image (bootloader + partition table + app) which carries its own absolute
 	// offsets and is flashed at 0.
-	if detectedRustAppOnly {
-		converted, err = flashlib.ConvertELFToAppImage(data, chip, 0)
+	if detectedRustPartAndApp {
+		converted, err = flashlib.ConvertELFToPartitionAndAppImage(data, chip, 0)
 		if err != nil {
 			return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 		}
 		// NOTE: this is the byte payload that actually gets uploaded/relayed to
-		// the flasher. It MUST be the converted app-only image, not the raw
-		// ELF. Writing the raw ELF at the app offset would place the ELF's
-		// segments (which live at virtual addresses like 0x4006xxxx / 0x3fcxxx
-		// / 0x4200xxxx) at 0x10000, corrupting the image — this is exactly the
-		// "bootloader/partition table not placed properly for S3" symptom.
+		// the flasher. It MUST be the converted partition-table + app image, not
+		// the raw ELF. Writing the raw ELF at the partition offset would place
+		// the ELF's segments (which live at virtual addresses like 0x4006xxxx /
+		// 0x3fcxxx / 0x4200xxxx) at 0x8000, corrupting the image.
 		payload.data = converted
-		payload.offset = flashlib.PresetOffsetApp // standalone app: flash at app offset
-		payload.erase = true                      // erase only the app region, keep bootloader
+		payload.offset = flashlib.PresetOffsetPartitions // partition table + app: flash at partition offset
+		payload.erase = true                             // erase partition table + app region, keep bootloader
 		payload.converted = true
 		log.Info().
 			Int("original_bytes", len(data)).
 			Int("converted_bytes", len(converted)).
 			Int("size_reduction_x", len(data)/len(converted)).
 			Str("chip", chip.String()).
-			Msg("Converted ELF to app-only flash image (Rust project)")
+			Msg("Converted ELF to partition-table+app flash image (Rust project)")
 		return payload, nil
 	}
 
@@ -515,23 +520,26 @@ func runFlashRemote(args []string) error {
 		}
 
 		var converted []byte
-		// Rust no_std projects are standalone app images: flash them app-only
-		// at the app offset so the target's existing bootloader finds them
-		// (matches `espflash flash`). Other project types keep the full merged
-		// image (bootloader + partition table + app) flashed at offset 0.
-		if detectedRustAppOnly {
-			converted, err = flashlib.ConvertELFToAppImage(firmwareData, chip, 0)
+		// Rust no_std projects need a *correct* partition table to boot, so
+		// flash the partition table + app together at the partition offset. The
+		// target's existing bootloader is reused (it is not merged from a
+		// generic esp-download image, which it may not be compatible with). This
+		// fixes the "partition 2 invalid" boot error on the S3-BOX-3 while
+		// keeping its known-good bootloader. Other project types keep the full
+		// merged image (bootloader + partition table + app) flashed at offset 0.
+		if detectedRustPartAndApp {
+			converted, err = flashlib.ConvertELFToPartitionAndAppImage(firmwareData, chip, 0)
 			if err != nil {
 				return fmt.Errorf("convert ELF to flash image: %w", err)
 			}
-			uploadOffset = flashlib.PresetOffsetApp // standalone app: flash at app offset
-			flashErase = true                       // erase only the app region, keep bootloader
+			uploadOffset = flashlib.PresetOffsetPartitions // partition table + app: flash at partition offset
+			flashErase = true                              // erase partition table + app region, keep bootloader
 			log.Info().
 				Int("original_bytes", len(firmwareData)).
 				Int("converted_bytes", len(converted)).
 				Int("size_reduction_x", len(firmwareData)/len(converted)).
 				Str("chip", chip.String()).
-				Msg("Converted ELF to app-only flash image (Rust project)")
+				Msg("Converted ELF to partition-table+app flash image (Rust project)")
 		} else {
 			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, 0)
 			if err != nil {
