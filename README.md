@@ -161,6 +161,21 @@ espbrew capture out.jpg               # custom output path
   (`sudo apt install fswebcam`). **Windows** DirectShow is planned.
 - Captures are written to `~/.espbrew/captures/YYYY-MM-DD/` with a `metadata.json`.
 
+### Board capture (a board that *is* the camera)
+
+A board that speaks the espbrew camera API over HTTP — e.g. a Korvo-1 with an
+onboard DVP camera served by its own `camera_server` — is captured directly, with
+no USB camera or cluster leader in between:
+
+```bash
+espbrew cameras --board http://<board-ip>          # list the board's cameras
+espbrew capture --board http://<board-ip> out.jpg  # capture a single JPEG
+```
+
+The Korvo-1 exposes exactly one (auto-associated) camera, so there is nothing to
+select. The board returns the JPEG base64-encoded inside the JSON payload; the CLI
+decodes it and writes the file. See `docs/camera-support.md` for detail.
+
 ### Cropping a board via `espbrew.toml`
 
 For a board sitting under a fixed camera, declare the camera and a normalized

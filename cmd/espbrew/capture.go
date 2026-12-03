@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/georgik/espbrew-go/internal/boardcam"
 	"github.com/georgik/espbrew-go/internal/camera"
 	"github.com/georgik/espbrew-go/internal/cluster"
 	"github.com/rs/zerolog/log"
@@ -17,22 +18,28 @@ var captureCmd = &cobra.Command{
 	Short: "Capture image from camera",
 	Long: `Capture an image from a camera and save it to a file.
 
-If no output file is specified, the image is saved to ~/.espbrew/captures/
-with a timestamped filename.
+By default this captures from a local USB camera attached to this machine.
 
-If no camera ID is specified, the first available camera is used.
+For a board that speaks the espbrew camera API over HTTP (e.g. a Korvo-1
+board with an onboard DVP camera), target the board directly with --board;
+the board has a single camera, so nothing needs to be selected:
+
+  espbrew capture --board http://<board-ip> board.jpg
+
+With --cluster, capture is proxied through an espbrew cluster leader.
 
 Examples:
-  espbrew capture                    # Capture with defaults
-  espbrew capture --list             # List cameras first
-  espbrew capture --camera-id cam-001 --width 1920 --height 1080
-  espbrew capture --format jpg --quality 90
-  espbrew capture my-photo.jpg       # Save to specific file`,
+  espbrew capture                         # Local USB camera, defaults
+  espbrew capture --board http://<board-ip> board.jpg
+  espbrew capture --cluster http://leader --camera-id cam-001 -q 90
+  espbrew capture --list                  # List cameras first
+  espbrew capture my-photo.jpg            # Save to specific file`,
 	RunE: runCapture,
 }
 
 var captureOpts struct {
 	clusterURL string
+	board      string
 	cameraID   string
 	width      uint32
 	height     uint32
@@ -44,6 +51,7 @@ var captureOpts struct {
 
 func init() {
 	captureCmd.Flags().StringVar(&captureOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote capture")
+	captureCmd.Flags().StringVar(&captureOpts.board, "board", "", "Board espbrew camera API base URL, e.g. http://<board-ip>")
 	rootCmd.AddCommand(captureCmd)
 
 	captureCmd.Flags().StringVar(&captureOpts.cameraID, "camera-id", "", "Camera ID (default: first available)")
@@ -56,10 +64,84 @@ func init() {
 }
 
 func runCapture(cmd *cobra.Command, args []string) error {
+	if captureOpts.board != "" {
+		return runCaptureBoard(args)
+	}
 	if captureOpts.clusterURL != "" {
 		return runCaptureRemote(args)
 	}
 	return runCaptureLocal(args)
+}
+
+// runCaptureBoard captures a single image directly from a board that speaks the
+// espbrew camera API over HTTP. The board exposes a single camera, so no
+// camera selection is needed — the request is sent as-is.
+func runCaptureBoard(args []string) error {
+	client := boardcam.NewClient(captureOpts.board)
+
+	if captureOpts.list {
+		cameras, err := client.List()
+		if err != nil {
+			return err
+		}
+		if len(cameras) == 0 {
+			log.Info().Msg("No cameras found on board")
+			return nil
+		}
+		for i, cam := range cameras {
+			log.Info().Msgf("  %d. %s", i+1, cam.Name)
+			log.Info().Msgf("     ID:       %s", cam.ID)
+			log.Info().Msgf("     Backend:  %s", cam.Backend)
+			log.Info().Msgf("     Status:   %s", cam.Status)
+		}
+		return nil
+	}
+
+	req := boardcam.CaptureRequest{
+		CameraID: captureOpts.cameraID,
+		Width:    captureOpts.width,
+		Height:   captureOpts.height,
+		Format:   captureOpts.format,
+		Quality:  captureOpts.quality,
+	}
+
+	log.Info().
+		Str("board", captureOpts.board).
+		Str("camera", req.CameraID).
+		Uint32("width", req.Width).
+		Uint32("height", req.Height).
+		Str("format", req.Format).
+		Int("quality", req.Quality).
+		Msg("Capturing image from board")
+
+	result, err := client.Capture(req)
+	if err != nil {
+		return fmt.Errorf("board capture failed: %w", err)
+	}
+
+	var outputPath string
+	if len(args) > 0 {
+		outputPath = args[0]
+	} else {
+		timestamp := result.Timestamp.Format("20060102-150405")
+		ext := result.Format
+		if ext == "" {
+			ext = "jpg"
+		}
+		outputPath = fmt.Sprintf("capture-%s.%s", timestamp, ext)
+	}
+
+	if err := os.WriteFile(outputPath, result.Data, 0644); err != nil {
+		return fmt.Errorf("save image: %w", err)
+	}
+	log.Info().
+		Str("path", outputPath).
+		Int("width", result.Width).
+		Int("height", result.Height).
+		Int("size", result.Size).
+		Msg("Board image saved")
+
+	return nil
 }
 
 func runCaptureLocal(args []string) error {
