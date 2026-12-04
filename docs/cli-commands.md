@@ -8,6 +8,7 @@ Note: Windows users should use `espbrew.exe` instead of `./espbrew` in the examp
 ./espbrew devices              # List all serial devices
 ./espbrew devices --esp        # List only ESP devices
 ./espbrew devices --json       # Output as JSON
+./espbrew devices --config espbrew.toml --filter-tag s3-box-3   # List network devices declared in espbrew.toml
 ```
 
 ### Device Management (Cluster)
@@ -77,6 +78,9 @@ idf.py build
 # Device selection by identity (shared with `monitor`); no --port needed
 ./espbrew --cluster http://leader:8080 flash --filter-alias esp32-c3-lcdkit
 ./espbrew --cluster http://leader:8080 flash --filter-chip ESP32-S3
+
+# Client mode: flash the network devices declared in espbrew.toml (see "Client mode" below)
+./espbrew flash --config espbrew.toml --filter-tag s3-box-3 firmware.bin
 
 # Single-attempt mode (see [Flash behaviour](#flash-behaviour) below)
 ./espbrew --cluster http://leader:8080 flash firmware.bin --single-attempt
@@ -178,6 +182,31 @@ boards:
 concise, annotation-rich report (`::group::`, `::notice::`, `::warning::`, `::error::`)
 instead of the interactive progress bar. Override with `--ci`, `--interactive`,
 `--quiet`/`-q`, or `--verbose`/`-v`.
+
+### Client mode
+
+Normally espbrew drives a target through a cluster node (see [cluster.md](docs/cluster.md)). A board that speaks the espbrew API over the network — for example a standalone S31 flasher node hosting a target — can also be described in `espbrew.toml` and driven directly by the CLI, without that board being registered on a cluster leader.
+
+```bash
+./espbrew devices --config espbrew.toml --filter-tag s3-box-3   # list network devices (read-only)
+./espbrew flash  --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+```
+
+- A device is a network device when it has an `endpoint` (`http://` / `https://`), or its `path` is itself an http(s) URL.
+- `--config` selects those network devices that match the filter (`--filter-alias`, `--filter-tag`, `--filter-chip`, `--filter-board`).
+- Each device's `endpoint` becomes the cluster URL, so the shared remote-flash path (project autodetect, client-side ELF conversion, device selection, progress streaming) runs unchanged against the board.
+- `espbrew devices --config` is read-only: it reports what the config says is reachable, but does not contact the board.
+
+```toml
+[[devices]]
+endpoint = "http://<board-ip>"
+chip     = "ESP32-S3"
+board_model = "ESP32-S3-BOX-3"
+alias    = "korvo-board"
+tags     = ["s3-box-3", "network"]
+```
+
+The `--config` flag is checked before `--cluster` in `flash`, because `ESPBREW_CLUSTER` is often set in the environment and an explicit `--config` must win.
 
 ### Monitor
 

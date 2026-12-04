@@ -18,6 +18,8 @@ ESPBrew is a cluster flashing tool for ESP32. A leader node runs a web dashboard
 
 **Flexible flashing.** Flash a single image or a full multi-image (bootloader + partitions + app) in one command. ESP-IDF, TinyGo, and Rust no_std projects are auto-detected and their flash paths filled in; `flash_args` is read straight from an ESP-IDF build directory. Chip-aware offsets handle the rest, and the flasher tolerates a busy port — it retries the brief window when the boot-log probe or a USB re-enumeration holds the node — so a flash is never blocked by that overlap.
 
+**Client mode.** A board that speaks the espbrew API over the network — for example a standalone S31 flasher node hosting a target — can be described in `espbrew.toml` and driven directly by the CLI, without that board being registered on a cluster leader. See [cli-commands.md](docs/cli-commands.md).
+
 **Device management.** Device identity is defined explicitly in an `espbrew.toml` mapping (path to `device_id`, chip, alias, and description) rather than left to automatic probing, so a board is never probed behind a flash job and a busy port never stalls flashing. On-device USB serial is still discovered, but auto-probe stays off; instead an on-demand, non-blocking discovery pass (`device discover`, the `discover` endpoint) identifies unconfigured ports within a fixed timeout, records the ones you choose, and turns itself off again. Records persist across restarts and can be viewed, edited, aliased, tagged, or deleted from the CLI or dashboard. A device can be administratively disabled, or marked read-only (protected) so it can still be monitored.
 
 **Monitoring and cameras.** Live serial monitoring works locally or over the cluster, with exit-on-pattern matching and boot-log capture. Connected cameras are discoverable and capturable, and the `snap` command flashes, monitors serial, and captures a camera frame in a single step. A board fixed under a camera can have its view cropped to just the board via an `espbrew.toml` bounding box, so `snap` returns the board image instead of the full frame. `snap` also watches the serial log for the [`esp_lcd_screenshot`](https://components.espressif.com/components/espressif/esp_lcd_screenshot) framebuffer protocol (emitted by the Rust [`embedded-screenshot`](https://crates.io/crates/embedded-screenshot) crate): the dump is extracted into a PNG without storing the bulky base64 lines, and monitoring stops as soon as the frame is complete. Native USB-hub power control cycles ports for cold-boot resets.
@@ -227,6 +229,31 @@ the pod must request it — a plain `/dev` mount makes the node visible but does
 grant `open()`. See [deploy/README.md](deploy/README.md) for the k3s device-plugin
 setup, or [docs/container.md](docs/container.md) for the bare-container case.
 
+### Client mode: flash a board over the network
+
+Normally espbrew drives a target through a cluster node (see [cluster.md](docs/cluster.md)). A board that speaks the espbrew API over the network — for example a standalone S31 flasher node hosting a target — can also be described in `espbrew.toml` and driven directly by the CLI, without that board being registered on a cluster leader.
+
+```toml
+[[devices]]
+endpoint = "http://<board-ip>"
+chip     = "ESP32-S3"
+board_model = "ESP32-S3-BOX-3"
+alias    = "korvo-board"
+tags     = ["s3-box-3", "network"]
+```
+
+```bash
+espbrew devices --config espbrew.toml --filter-tag s3-box-3   # list network devices
+espbrew flash  --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+```
+
+- `--config` selects the network devices from espbrew.toml that match the filter (`--filter-*`). A device is a network device when it has an `endpoint` (`http://` / `https://`), or its `path` is itself an http(s) URL.
+- Each device's `endpoint` becomes the cluster URL, so the shared remote-flash path (project autodetect, client-side ELF conversion, device selection, progress streaming) runs unchanged against the board.
+- `espbrew devices --config` is read-only: it reports what the config says is reachable, but does not contact the board.
+- The `--config` flag is checked before `--cluster` in `flash`, because `ESPBREW_CLUSTER` is often set in the environment and an explicit `--config` must win.
+
+See [docs/cli-commands.md](docs/cli-commands.md) for the full command reference.
+
 ## Documentation
 
 Detailed documentation lives in the [docs/](docs) directory.
@@ -258,6 +285,7 @@ esp-ci-cluster/
 ├── cmd/
 │   └── espbrew/           # CLI tool (flash, monitor, devices, cluster)
 ├── internal/
+│   ├── boardcam/          # HTTP client for a board that speaks the espbrew camera API
 │   ├── camera/            # Camera discovery and capture
 │   ├── chips/             # Common chip type definitions
 │   ├── cluster/           # Leader/peer, job queue, mDNS

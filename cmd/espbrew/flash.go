@@ -11,6 +11,7 @@ import (
 
 	"github.com/georgik/espbrew-go/internal/chips"
 	"github.com/georgik/espbrew-go/internal/cluster"
+	"github.com/georgik/espbrew-go/internal/config"
 	"github.com/georgik/espbrew-go/internal/device"
 	flashlib "github.com/georgik/espbrew-go/internal/flash"
 	"github.com/georgik/espbrew-go/internal/inventory"
@@ -27,6 +28,7 @@ var flashCmd = &cobra.Command{
 
 var flashOpts struct {
 	clusterURL      string
+	configPath      string // espbrew.toml path; client mode: flash network devices from it
 	deviceID        string // Device selection by ID, alias, or MAC
 	port            string
 	baud            int
@@ -72,6 +74,7 @@ var flashOpts struct {
 
 func init() {
 	flashCmd.Flags().StringVar(&flashOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote flashing")
+	flashCmd.Flags().StringVar(&flashOpts.configPath, "config", "", "espbrew.toml path; when set, flash the network devices (http(s) endpoint) matching --filter-*, instead of a local device")
 	flashCmd.Flags().StringVar(&flashOpts.deviceID, "device", "", "Device selection by ID, alias, or MAC (from inventory)")
 	flashCmd.Flags().StringVarP(&flashOpts.port, "port", "p", "", "Serial port (auto-detect if empty)")
 	flashCmd.Flags().IntVar(&flashOpts.baud, "baud", 460800, "Flash baud rate")
@@ -157,10 +160,77 @@ var detectedRustPartAndApp bool
 var detectedDiagram string
 
 func runFlash(cmd *cobra.Command, args []string) error {
+	// Client mode (flash network devices from espbrew.toml) is checked before
+	// --cluster: --cluster may already be populated from the ESPBREW_CLUSTER
+	// environment variable, and an explicit --config must take precedence so a
+	// user can drive a board over IP even when a cluster is configured.
+	if flashOpts.configPath != "" {
+		return runFlashFromConfig(args)
+	}
 	if flashOpts.clusterURL != "" {
 		return runFlashRemote(args)
 	}
 	return runFlashLocal(args)
+}
+
+// runFlashFromConfig is the client mode: it reads espbrew.toml, selects the
+// network devices (endpoints) matching the filter, and flashes each one over
+// the network. Each network device's endpoint becomes the cluster URL, so the
+// shared remote-flash machinery (project autodetect, ELF conversion, device
+// selection, progress) runs unchanged against the remote board. This lets a
+// client drive a board that is not registered on a leader — you just point
+// espbrew.toml at it, e.g.:
+//
+//	espbrew flash --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+func runFlashFromConfig(args []string) error {
+	f := networkDeviceFilter{
+		boardModel: flashOpts.filterBoardModel,
+		chipType:   flashOpts.filterChip,
+		alias:      flashOpts.filterAlias,
+		tags:       flashOpts.filterTags,
+	}
+
+	netDevices, err := resolveNetworkDevices(flashOpts.configPath, f)
+	if err != nil {
+		return err
+	}
+	if len(netDevices) == 0 {
+		return fmt.Errorf("no network devices in %s match the filter (use --filter-board/--filter-tag/--filter-chip/--filter-alias)",
+			config.ResolveConfigPath(flashOpts.configPath))
+	}
+
+	// Tags/alias/chip in espbrew.toml select the endpoint (the board on the
+	// network). The remote board's own selection is independent, so clear the
+	// filters before driving the endpoint: the endpoint is expected to host the
+	// target we want, and runFlashRemote then picks its first available device.
+	savedTags, savedAlias, savedChip, savedBoard := flashOpts.filterTags, flashOpts.filterAlias, flashOpts.filterChip, flashOpts.filterBoardModel
+	flashOpts.filterTags, flashOpts.filterAlias, flashOpts.filterChip, flashOpts.filterBoardModel = nil, "", "", ""
+	defer func() {
+		flashOpts.filterTags, flashOpts.filterAlias, flashOpts.filterChip, flashOpts.filterBoardModel = savedTags, savedAlias, savedChip, savedBoard
+	}()
+
+	var firstErr error
+	for i := range netDevices {
+		d := netDevices[i]
+		endpoint, ok := d.NetworkBaseURL()
+		if !ok {
+			continue
+		}
+		log.Info().
+			Str("endpoint", endpoint).
+			Str("alias", d.Alias).
+			Msg("Flashing network device")
+
+		prevCluster := flashOpts.clusterURL
+		flashOpts.clusterURL = endpoint
+		err := runFlashRemote(args)
+		flashOpts.clusterURL = prevCluster
+
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // detectAndPopulate runs project autodetection in the current working directory
