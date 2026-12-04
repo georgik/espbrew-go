@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/georgik/espbrew-go/internal/cluster"
+	"github.com/georgik/espbrew-go/internal/config"
 	"github.com/georgik/espbrew-go/internal/device"
 	"github.com/georgik/espbrew-go/internal/inventory"
 	"github.com/georgik/espbrew-go/internal/project"
@@ -35,6 +36,7 @@ var snapCmd = &cobra.Command{
 
 var snapOpts struct {
 	clusterURL    string
+	configPath    string // espbrew.toml path; client mode: snap network devices from it
 	deviceID      string
 	port          string
 	firmware      string
@@ -62,6 +64,7 @@ var snapOpts struct {
 
 func init() {
 	snapCmd.Flags().StringVar(&snapOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote capture")
+	snapCmd.Flags().StringVar(&snapOpts.configPath, "config", "", "espbrew.toml path; when set, run snap against the network devices (http(s) endpoint) matching --filter-*, instead of a local device")
 	snapCmd.Flags().StringVar(&snapOpts.deviceID, "device", "", "Device selection by ID, alias, or MAC (from inventory)")
 	snapCmd.Flags().StringVarP(&snapOpts.port, "port", "p", "", "Serial port (auto-detect if empty)")
 	snapCmd.Flags().StringVarP(&snapOpts.firmware, "firmware", "f", "", "Firmware .bin file to flash before capture")
@@ -90,10 +93,79 @@ func init() {
 }
 
 func runSnapCmd(cmd *cobra.Command, args []string) error {
+	// Client mode (run snap against network devices from espbrew.toml) is
+	// checked before --cluster: --cluster may already be populated from the
+	// ESPBREW_CLUSTER environment variable, and an explicit --config must take
+	// precedence so a client can snap a board over IP even when a cluster is
+	// configured.
+	if snapOpts.configPath != "" {
+		return runConfigSnap()
+	}
 	if snapOpts.clusterURL != "" {
 		return runClusterSnap()
 	}
 	return runLocalSnap()
+}
+
+// runConfigSnap is the client mode for snap: it reads espbrew.toml, selects the
+// network devices (endpoints) matching the filter, and drives each one over the
+// network. Each network device's endpoint becomes the cluster URL, so the shared
+// cluster-snap machinery (device selection, flash, monitor+capture) runs
+// unchanged against the remote board. This lets a client run snap against a board
+// that is not registered on a leader — you just point espbrew.toml at it, e.g.:
+//
+//	espbrew snap --config espbrew.toml --filter-tag s3-box-3
+func runConfigSnap() error {
+	f := networkDeviceFilter{
+		boardModel: snapOpts.filterBoardModel,
+		chipType:   snapOpts.filterChip,
+		alias:      snapOpts.filterAlias,
+		tags:       snapOpts.filterTags,
+	}
+
+	netDevices, err := resolveNetworkDevices(snapOpts.configPath, f)
+	if err != nil {
+		return err
+	}
+	if len(netDevices) == 0 {
+		return fmt.Errorf("no network devices in %s match the filter (use --filter-board/--filter-tag/--filter-chip/--filter-alias)",
+			config.ResolveConfigPath(snapOpts.configPath))
+	}
+
+	// The tags/alias/chip in espbrew.toml select the endpoint (the board on the
+	// network). The remote board's own target is independent, so clear the
+	// filters before driving the endpoint: the endpoint is expected to host the
+	// target we want, and runClusterSnap then picks its first available device.
+	savedAlias, savedTags, savedChip, savedBoard := snapOpts.filterAlias, snapOpts.filterTags, snapOpts.filterChip, snapOpts.filterBoardModel
+	snapOpts.filterAlias, snapOpts.filterTags, snapOpts.filterChip, snapOpts.filterBoardModel = "", nil, "", ""
+	defer func() {
+		snapOpts.filterAlias, snapOpts.filterTags, snapOpts.filterChip, snapOpts.filterBoardModel = savedAlias, savedTags, savedChip, savedBoard
+	}()
+
+	var firstErr error
+	for i := range netDevices {
+		d := netDevices[i]
+		endpoint, ok := d.NetworkBaseURL()
+		if !ok {
+			continue
+		}
+		log.Info().
+			Str("endpoint", endpoint).
+			Str("alias", d.Alias).
+			Str("chip", d.ChipType).
+			Strs("tags", d.Tags).
+			Msg("Snap target network device")
+
+		prevCluster := snapOpts.clusterURL
+		snapOpts.clusterURL = endpoint
+		err := runClusterSnap()
+		snapOpts.clusterURL = prevCluster
+
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 func runLocalSnap() error {
