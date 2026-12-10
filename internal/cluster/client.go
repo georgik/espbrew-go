@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,10 @@ const (
 	defaultMaxRetries  = 3
 	defaultRetryDelay  = 1 * time.Second
 	defaultHTTPTimeout = 10 * time.Second
+	// resetTargetTimeout bounds a target-reset (restart) request.  The node
+	// hardware-resets the espbrew-target and waits for it to re-enumerate, which
+	// can take a few seconds; this is deliberately generous and one-shot (no retry).
+	resetTargetTimeout = 20 * time.Second
 )
 
 type Client struct {
@@ -401,6 +406,15 @@ type PowerDeviceResponse struct {
 	Sleeping bool   `json:"sleeping"` // current power state on the leader
 }
 
+// ResetTargetResponse reports the outcome of a target-reset (restart) request.
+// The espbrew-node hardware-resets the espbrew-target attached to its USB host
+// port and returns synchronously.
+type ResetTargetResponse struct {
+	Status  string `json:"status"`  // "ok" on success
+	Message string `json:"message"` // human-readable detail
+	Error   string `json:"error,omitempty"`
+}
+
 // ReadFlashRequest represents a request to read flash memory
 type ReadFlashRequest struct {
 	DevicePath string `json:"device_path"`
@@ -613,6 +627,49 @@ func (c *Client) PowerDevice(alias string, on bool) (*PowerDeviceResponse, error
 	}
 
 	return &powerResp, nil
+}
+
+// ResetTarget hardware-resets (restarts) the espbrew-target attached to an
+// espbrew-node.  The node performs the reset synchronously and returns the
+// outcome, so this call blocks until the target has been reset (or it fails).
+//
+// This deliberately does NOT use doWithRetry: a reset is a one-shot action, and
+// retrying a failed reset (e.g. "no target connected") would just re-trigger it
+// pointlessly.  The node can take a few seconds to reset + re-enumerate the
+// target, so the request carries a generous context deadline.
+func (c *Client) ResetTarget() (*ResetTargetResponse, error) {
+	httpReq, err := http.NewRequest("POST", c.baseURL+"/api/v1/target/reset", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	// Reset is a one-shot, potentially slow operation (the node hardware-resets
+	// the target and waits for it to re-enumerate).  Use a dedicated client with
+	// a generous timeout rather than the shared default, and do NOT retry.
+	resetClient := &http.Client{Timeout: resetTargetTimeout}
+	resp, err := resetClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	var resetResp ResetTargetResponse
+	_ = json.Unmarshal(bodyBytes, &resetResp)
+
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(resetResp.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(string(bodyBytes))
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, msg)
+	}
+
+	return &resetResp, nil
 }
 
 // ReadFlash submits a flash read job to the cluster
