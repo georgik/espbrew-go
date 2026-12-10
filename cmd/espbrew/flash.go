@@ -247,10 +247,14 @@ func runFlashFromConfig(args []string) error {
 func detectAndPopulate(args []string) {
 	if flashOpts.noDetect ||
 		len(args) > 0 ||
-		flashOpts.bootloader != "" || flashOpts.partitions != "" ||
-		flashOpts.app != "" || flashOpts.buildDir != "" {
+		flashOpts.buildDir != "" {
 		return
 	}
+	// NOTE: explicit --bootloader/--partitions/--app do NOT disable detection.
+	// The multi-image path still needs the detected project type (Rust vs
+	// ESP-IDF), the detected chip (bootloader offset, e.g. ESP32-S31 = 0x2000)
+	// and the auto-populated app when only some images are given explicitly.
+	// Populate* only fills in options that were NOT set explicitly.
 
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -1005,11 +1009,13 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 
 	// Collect images to flash
 	if flashOpts.bootloader != "" {
-		// Default to 0x0 (ESP32-S3 and most newer chips)
-		// For ESP32/ESP32-S2, user must specify --chip explicitly
+		// Default to 0x0 (ESP32-S3 and most newer chips). The chip's real boot
+		// address wins when it is known — e.g. ESP32-S31 is 0x2000, not 0x0
+		// (espflash Chip::boot_address()). Flashing an S31 bootloader at 0x0
+		// bricks the boot ("invalid header" ROM assert loop).
 		offset := 0x0
-		if flashOpts.chip != "auto" && flashOpts.chip != "" {
-			if off, ok := flashlib.BootloaderOffset(flashOpts.chip); ok {
+		if chip := resolveFlashChip(); chip != 0 {
+			if off, ok := flashlib.BootloaderOffsetChip(chip); ok {
 				offset = int(off)
 			}
 		}
@@ -1350,6 +1356,16 @@ func buildMultiImageImages(flashFiles []project.FlashFile, extra []project.Extra
 	}
 
 	if flashOpts.bootloader != "" {
+		// A raw .bin bootloader has no absolute offsets of its own. When the
+		// chip is known (explicit --chip or project auto-detection), flash it
+		// at the chip's real boot address — e.g. ESP32-S31 is 0x2000, not 0x0
+		// (espflash Chip::boot_address()). Flashing it at 0 on an S31 board
+		// bricks the boot ("invalid header" ROM assert loop).
+		if resolveFlashChip() != 0 {
+			if off, ok := flashlib.BootloaderOffsetChip(resolveFlashChip()); ok {
+				bootloaderOffset = int(off)
+			}
+		}
 		images = append(images, remoteImage{name: "bootloader", path: flashOpts.bootloader, offset: bootloaderOffset})
 	}
 	if flashOpts.partitions != "" {
@@ -1446,18 +1462,6 @@ func runFlashRemoteMultiImage() error {
 				return fmt.Errorf("read %s: %w", img.name, err)
 			}
 
-			log.Info().Str("image", img.name).Str("path", img.path).Int("offset", payload.offset).
-				Int("index", i+1).Int("total", len(images)).Msg("Uploading to cluster")
-
-			ciFlashLine(flashAlias, img.name, "flashing…")
-			imageStart := time.Now()
-
-			uploadResp, err := client.UploadFirmwareBytes(payload.name, payload.data)
-			if err != nil {
-				ciFlashFail(flashAlias, img.name, err)
-				return fmt.Errorf("upload %s: %w", img.name, err)
-			}
-
 			// Address the board by selector. Send the alias only when --filter-alias
 			// is explicitly set (the server resolves it); otherwise send the
 			// resolved path, which covers --device, --port, and auto-detect
@@ -1474,6 +1478,22 @@ func runFlashRemoteMultiImage() error {
 			flashOffset := img.offset
 			if payload.converted {
 				flashOffset = payload.offset
+			}
+
+			// Log the offset that is ACTUALLY flashed (flashOffset), not
+			// payload.offset — for a raw .bin image payload.offset is always 0
+			// and logging it made a correct S31 bootloader@0x2000 flash look
+			// like it went to 0x0 (and vice versa).
+			log.Info().Str("image", img.name).Str("path", img.path).Int("offset", flashOffset).
+				Int("index", i+1).Int("total", len(images)).Msg("Uploading to cluster")
+
+			ciFlashLine(flashAlias, img.name, "flashing…")
+			imageStart := time.Now()
+
+			uploadResp, err := client.UploadFirmwareBytes(payload.name, payload.data)
+			if err != nil {
+				ciFlashFail(flashAlias, img.name, err)
+				return fmt.Errorf("upload %s: %w", img.name, err)
 			}
 
 			submitReq := cluster.FlashSubmitRequest{

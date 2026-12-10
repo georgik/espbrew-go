@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/georgik/espbrew-go/internal/chips"
 	"github.com/georgik/espbrew-go/internal/flash"
 	"github.com/georgik/espbrew-go/internal/project"
 )
@@ -147,4 +148,41 @@ func TestBuildMultiImageImages_FlashArgsOffsets(t *testing.T) {
 			t.Errorf("image[%d] offset = 0x%x, want 0x%x", i, images[i].offset, w.offset)
 		}
 	}
+}
+
+// TestBuildMultiImageImages_S31BootloaderOffset is the regression guard for the
+// ESP32-S31 blank/bricked-boot bug: the S31 boot address is 0x2000 (espflash
+// Chip::boot_address()), but espbrew had no S31 entry in BootloaderOffset and
+// its string switch only matched the uppercase "ESP32-S31" form — the CLI
+// passes lowercase "esp32s31", so the lookup silently missed and the raw
+// bootloader .bin was flashed at 0x0, producing the ROM "invalid header"
+// assert loop.
+func TestBuildMultiImageImages_S31BootloaderOffset(t *testing.T) {
+	// Explicit --chip esp32s31 (the spelling the CLI actually passes).
+	flashOpts.chip = "esp32s31"
+	flashOpts.bootloader = "/tmp/s31-bootloader.bin"
+	flashOpts.partitions = ""
+	flashOpts.app = ""
+	detectedChip = 0
+
+	images := buildMultiImageImages(nil, nil)
+	if len(images) != 1 {
+		t.Fatalf("expected 1 image, got %d: %+v", len(images), images)
+	}
+	if images[0].name != "bootloader" {
+		t.Fatalf("expected bootloader image, got %q", images[0].name)
+	}
+	if images[0].offset != 0x2000 {
+		t.Errorf("S31 bootloader offset = 0x%X, want 0x2000", images[0].offset)
+	}
+
+	// Auto-detected chip (no --chip): the project-detected chip must also
+	// resolve the offset, not just the explicit flag.
+	flashOpts.chip = "auto"
+	detectedChip = chips.ChipESP32S31
+	images = buildMultiImageImages(nil, nil)
+	if len(images) != 1 || images[0].offset != 0x2000 {
+		t.Errorf("auto-detected S31: images=%+v, want bootloader@0x2000", images)
+	}
+	detectedChip = 0
 }

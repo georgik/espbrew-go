@@ -689,8 +689,9 @@ func (b *ImageBuilder) bootloaderOffset() uint32 {
 	switch b.chip {
 	case ChipESP32, ChipESP32S2:
 		return 0x1000
-	case ChipESP32P4:
-		// espflash: Chip::boot_address() returns 0x2000 for the ESP32-P4.
+	case ChipESP32P4, ChipESP32S31:
+		// espflash: Chip::boot_address() returns 0x2000 for the ESP32-P4
+		// and the ESP32-S31.
 		return 0x2000
 	default:
 		// ESP32-S3, C3, C6, C61, H2 use 0x0.
