@@ -705,8 +705,10 @@ func espflashChipType(c chips.Chip) espflash.ChipType {
 		return espflash.ChipESP32C6
 	case chips.ChipESP32P4:
 		return espflash.ChipESP32P4
+	case chips.ChipESP32S31:
+		return espflash.ChipESP32S31
 	default:
-		// 0 (unknown) and unsupported chips (ESP32-H4, ESP32-S31) -> auto.
+		// 0 (unknown) and unsupported chips (ESP32-H4) -> auto.
 		return espflash.ChipAuto
 	}
 }

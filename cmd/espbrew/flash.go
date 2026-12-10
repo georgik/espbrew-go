@@ -435,7 +435,8 @@ func chipInFeatures(crate, line string) (chips.Chip, bool) {
 	array := line[open : open+close+1]
 	for _, name := range []string{
 		"esp32c3", "esp32c6", "esp32c2", "esp32c5", "esp32h2",
-		"esp32s3", "esp32s2", "esp32", "esp32p4",
+		"esp32s3", "esp32s2", "esp32", "esp32p4", "esp32s31",
+		"esp32h4", "esp32c61",
 	} {
 		if strings.Contains(array, fmt.Sprintf(`"%s"`, name)) {
 			if chip, ok := chips.ParseChip(name); ok {

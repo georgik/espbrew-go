@@ -561,7 +561,7 @@ func (f *Flasher) enterBootloaderReset(port serial.Port, delay time.Duration) {
 // they fall through to the default case below.
 func isNativeUSBJTAG(chip ChipType) bool {
 	switch chip {
-	case ChipESP32S3, ChipESP32C3, ChipESP32C5, ChipESP32C6, ChipESP32H2:
+	case ChipESP32S3, ChipESP32C3, ChipESP32C5, ChipESP32C6, ChipESP32H2, ChipESP32S31:
 		return true
 	default:
 		return false

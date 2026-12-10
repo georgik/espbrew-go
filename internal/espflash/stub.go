@@ -14,16 +14,17 @@ var stubFS embed.FS
 
 // chipStubName maps each supported chip type to its stub TOML filename stem.
 var chipStubName = map[ChipType]string{
-	ChipESP8266: "stub_flasher_8266",
-	ChipESP32:   "stub_flasher_32",
-	ChipESP32S2: "stub_flasher_32s2",
-	ChipESP32S3: "stub_flasher_32s3",
-	ChipESP32C2: "stub_flasher_32c2",
-	ChipESP32C3: "stub_flasher_32c3",
-	ChipESP32C5: "stub_flasher_32c5",
-	ChipESP32C6: "stub_flasher_32c6",
-	ChipESP32H2: "stub_flasher_32h2",
-	ChipESP32P4: "stub_flasher_32p4",
+	ChipESP8266:  "stub_flasher_8266",
+	ChipESP32:    "stub_flasher_32",
+	ChipESP32S2:  "stub_flasher_32s2",
+	ChipESP32S3:  "stub_flasher_32s3",
+	ChipESP32C2:  "stub_flasher_32c2",
+	ChipESP32C3:  "stub_flasher_32c3",
+	ChipESP32C5:  "stub_flasher_32c5",
+	ChipESP32C6:  "stub_flasher_32c6",
+	ChipESP32H2:  "stub_flasher_32h2",
+	ChipESP32P4:  "stub_flasher_32p4",
+	ChipESP32S31: "stub_flasher_32s31",
 }
 
 // stubTOML mirrors the TOML structure of the espflash stub flasher files.

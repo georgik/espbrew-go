@@ -62,6 +62,14 @@ var flashRanges = map[chips.Chip]flashRange{
 		DROMStart: 0x40000000, DROMEnd: 0x42000000,
 		IRAMStart: 0x4ff00000, IRAMEnd: 0x50000000,
 	},
+	// ESP32-S31 (riscv32imafc). Flash-mapped code/const lives at
+	// 0x40000000..0x54000000 (IROM and DROM share the window, per
+	// esptool's ESP32S31ROM MEMORY_MAP); SRAM/DRAM is at 0x2F000000..0x2F080000.
+	chips.ChipESP32S31: {
+		IROMStart: 0x40000000, IROMEnd: 0x54000000,
+		DROMStart: 0x40000000, DROMEnd: 0x54000000,
+		IRAMStart: 0x2F000000, IRAMEnd: 0x2F080000,
+	},
 }
 
 // ELFSegment represents a segment from an ELF file

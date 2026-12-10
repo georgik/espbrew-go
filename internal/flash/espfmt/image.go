@@ -86,6 +86,16 @@ func chipFlashRegion(chip Chip) (iromStart, iromEnd, dromStart, dromEnd uint32) 
 	case ChipESP32P4:
 		// ESP32-P4: flash (SOC_IROM/SOC_DROM) mapped at 0x40000000.
 		return 0x40000000, 0x42000000, 0x40000000, 0x42000000
+	case ChipESP32S31:
+		// ESP32-S31: flash (IROM and DROM) mapped at 0x40000000..0x54000000
+		// (esptool ESP32S31ROM MEMORY_MAP). Without this case the S31's
+		// 0x4000xxxx segments miss the default 0x42000000/0x3C000000 windows
+		// and BuildAppImage classifies them as RAM: the app descriptor never
+		// bubbles to segment 0 and the address-sorted SRAM segment (0x2F000000)
+		// lands first, so the IDF bootloader rejects the image with
+		// "Failed to fetch app description header!" / "Factory app partition is
+		// not bootable".
+		return 0x40000000, 0x54000000, 0x40000000, 0x54000000
 	default:
 		// ESP32-S3, C3, C6, H2, ...: flash mapped at 0x42000000.
 		return IROM_START, IROM_END, DROM_START, DROM_END
