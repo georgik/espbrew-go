@@ -1,6 +1,14 @@
 package flash
 
-import "github.com/georgik/espbrew-go/internal/chips"
+import (
+	"github.com/georgik/espbrew-go/internal/chips"
+	"github.com/georgik/espbrew-go/internal/flash/espfmt"
+)
+
+// DataPartitionOffset is the flash offset of the raw `data` partition used by
+// the ESP32-S31 (Korvo-1) for the game DAT files. Re-exported from espfmt so
+// the flash command and the partition-table generator stay in lockstep.
+const DataPartitionOffset = espfmt.DataPartitionOffset
 
 // Bootloader offsets from espflasher chip definitions.
 // These are the flash offsets where bootloader images are located.

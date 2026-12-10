@@ -53,6 +53,9 @@ var flashOpts struct {
 	bootloader string
 	partitions string
 	app        string
+	// Data partition image (ESP32-S31 Korvo-1): flashed once at the data
+	// partition offset so firmware iterations do not re-bake the game DATs.
+	data string
 	// ESP-IDF integration
 	buildDir string
 	// Project detection
@@ -101,6 +104,7 @@ func init() {
 	flashCmd.Flags().StringVar(&flashOpts.bootloader, "bootloader", "", "Bootloader .bin file (multi-image mode)")
 	flashCmd.Flags().StringVar(&flashOpts.partitions, "partitions", "", "Partition table .bin file (multi-image mode)")
 	flashCmd.Flags().StringVar(&flashOpts.app, "app", "", "Application .bin file (multi-image mode)")
+	flashCmd.Flags().StringVar(&flashOpts.data, "data", "", "Data-partition .bin image; flashed once at the data partition offset (ESP32-S31 Korvo-1: 0x400000) so firmware iterations skip the ~1.1 MB game DATs")
 	// ESP-IDF integration
 	flashCmd.Flags().StringVar(&flashOpts.buildDir, "build-dir", "", "ESP-IDF build directory (reads flash_args)")
 	// Project detection
@@ -552,7 +556,7 @@ func runFlashRemote(args []string) error {
 	detectAndPopulate(args)
 
 	// Check for multi-image mode
-	multiImage := flashOpts.bootloader != "" || flashOpts.partitions != "" || flashOpts.app != ""
+	multiImage := flashOpts.bootloader != "" || flashOpts.partitions != "" || flashOpts.app != "" || flashOpts.data != ""
 	singleImage := !multiImage && len(args) > 0
 
 	if multiImage && len(args) > 0 {
@@ -1030,6 +1034,13 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 		images = append(images, imageToFlash{name: "app", path: flashOpts.app, offset: flashlib.PresetOffsetApp})
 	}
 
+	// Data-partition image (ESP32-S31 Korvo-1): flashed at the fixed data
+	// partition offset. One-shot operation, kept out of the normal iteration
+	// flash (mirrors the remote/cluster path in buildMultiImageImages).
+	if flashOpts.data != "" {
+		images = append(images, imageToFlash{name: "data", path: flashOpts.data, offset: int(flashlib.DataPartitionOffset)})
+	}
+
 	log.Info().Int("images", len(images)).Msg("Multi-image flash mode")
 
 	// Resolve each image: convert ELF files to compact flash images so we flash
@@ -1381,6 +1392,17 @@ func buildMultiImageImages(flashFiles []project.FlashFile, extra []project.Extra
 			name:   ef.Name,
 			path:   ef.Path,
 			offset: int(ef.Offset),
+		})
+	}
+
+	// Data-partition image (ESP32-S31 Korvo-1): flashed at the fixed data
+	// partition offset. This is a one-shot operation (the game DATs rarely
+	// change), kept out of the normal `cargo run` iteration flash.
+	if flashOpts.data != "" {
+		images = append(images, remoteImage{
+			name:   "data",
+			path:   flashOpts.data,
+			offset: int(flashlib.DataPartitionOffset),
 		})
 	}
 
