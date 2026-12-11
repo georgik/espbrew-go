@@ -70,6 +70,13 @@ func chipKey(s string) string {
 	return strings.ReplaceAll(strings.ToLower(strings.TrimSpace(s)), "-", "")
 }
 
+// NormalizeChipName returns the canonical, lookup form of a chip name
+// (lowercase, hyphens removed), so callers can compare chip names regardless of
+// the spelling used in espbrew.toml ("ESP32-S3") vs the CLI ("esp32s3").
+func NormalizeChipName(s string) string {
+	return chipKey(s)
+}
+
 var chipKeyIndex = func() map[string]Chip {
 	m := make(map[string]Chip)
 	known := []Chip{

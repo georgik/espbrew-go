@@ -27,8 +27,6 @@ import (
 // into espbrew itself: one client submits every board's flash job to the cluster
 // and the leader's worker pool flashes them in parallel. The workflow then
 // becomes a single `espbrew flash --manifest boards.yaml` call.
-//
-// See wiki/espbrew-recommendation.md for the full rationale.
 var batchCmd = &cobra.Command{
 	Use:   "flash-batch",
 	Short: "Flash + monitor all boards from a manifest (CI-friendly)",

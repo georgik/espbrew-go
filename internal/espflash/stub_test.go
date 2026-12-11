@@ -10,6 +10,7 @@ func TestStubForKnownChips(t *testing.T) {
 	chips := []ChipType{
 		ChipESP32, ChipESP32S2, ChipESP32S3,
 		ChipESP32C2, ChipESP32C3, ChipESP32C6, ChipESP32H2, ChipESP32P4,
+		ChipESP32S31,
 	}
 	for _, ct := range chips {
 		t.Run(ct.String(), func(t *testing.T) {

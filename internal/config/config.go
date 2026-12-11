@@ -17,6 +17,7 @@ type DeviceConfig struct {
 	Path        string `mapstructure:"path" toml:"path"`
 	ID          string `mapstructure:"id" toml:"id"`
 	ChipType    string `mapstructure:"chip" toml:"chip"`
+	BoardModel  string `mapstructure:"board_model" toml:"board_model"`
 	Alias       string `mapstructure:"alias" toml:"alias"`
 	Description string `mapstructure:"description" toml:"description"`
 	// Disabled marks a port that espbrew.toml intentionally excludes from
@@ -48,6 +49,55 @@ type DeviceConfig struct {
 	// this device within Camera's view. It is written to the bounding-box store
 	// together with Camera. A fully-zero box is treated as "no box configured".
 	CameraBox CameraBoxConfig `mapstructure:"camera_box" toml:"camera_box"`
+	// Endpoint is the network base URL (http:// or https://) of a device that
+	// is reachable over IP rather than attached locally via /dev. When set, the
+	// device is a "network device": the espbrew client connects to this URL as
+	// if it were a cluster/leader node and drives it over HTTP. This lets
+	// espbrew.toml describe boards that live on the network (e.g. an S31 flasher
+	// hosting a target) alongside locally-attached /dev devices and Wokwi
+	// simulations. The URL scheme is the transport, so https — or other
+	// protocols later — is supported without changing the schema.
+	Endpoint string `mapstructure:"endpoint" toml:"endpoint"`
+	// Tags are free-form labels used to select this device from the CLI
+	// (--filter-tag). They mirror the tags a remote leader reports on its
+	// devices, so a network device can be addressed the same way a local one is.
+	Tags []string `mapstructure:"tags" toml:"tags"`
+}
+
+// IsNetworkDevice reports whether the device is reachable over IP (its Endpoint
+// is set, or its path is itself an http(s) URL) rather than via a local /dev
+// serial port.
+func (d DeviceConfig) IsNetworkDevice() bool {
+	if strings.TrimSpace(d.Endpoint) != "" {
+		return true
+	}
+	return isEndpointURL(d.Path)
+}
+
+// NetworkBaseURL returns the base URL to talk to a network device. The second
+// return value is false when the device is not a network device. When the
+// explicit Endpoint is empty but Path is already an http(s) URL, Path is used.
+func (d DeviceConfig) NetworkBaseURL() (string, bool) {
+	endpoint := strings.TrimSpace(d.Endpoint)
+	if endpoint == "" && isEndpointURL(d.Path) {
+		endpoint = strings.TrimSpace(d.Path)
+	}
+	if endpoint == "" {
+		return "", false
+	}
+	return normalizeEndpoint(endpoint), true
+}
+
+// isEndpointURL reports whether s is an http(s) URL rather than a /dev path.
+func isEndpointURL(s string) bool {
+	u := strings.TrimSpace(s)
+	return strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://")
+}
+
+// normalizeEndpoint strips surrounding whitespace and any trailing slash so the
+// URL can be used directly as a client base URL.
+func normalizeEndpoint(s string) string {
+	return strings.TrimRight(strings.TrimSpace(s), "/")
 }
 
 // CameraBoxConfig is a normalized bounding box (0.0–1.0) relative to an image.
