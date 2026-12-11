@@ -44,6 +44,14 @@ const (
 	ESP_PARTITION_MAGIC_MD5    = 0xEBEB
 	ESP_PARTITION_MD5_OFFSET   = 16
 	ESP_PARTITION_PADDING_BYTE = 0xFF
+
+	// Raw `data` partition for the ESP32-S31 (16 MB flash layout). It sits
+	// right after the 4 MB factory app partition (0x10000 + 0x3F0000 = 0x400000)
+	// and is 2 MB large, holding auxiliary data files (e.g. game assets) that
+	// the app reads at a fixed flash offset. Flashed once via
+	// `espbrew flash --data ...` so firmware iterations skip re-baking it.
+	DataPartitionOffset = 0x400000
+	DataPartitionSize   = 0x200000
 )
 
 // Memory region definitions for ESP32-S3
@@ -86,6 +94,16 @@ func chipFlashRegion(chip Chip) (iromStart, iromEnd, dromStart, dromEnd uint32) 
 	case ChipESP32P4:
 		// ESP32-P4: flash (SOC_IROM/SOC_DROM) mapped at 0x40000000.
 		return 0x40000000, 0x42000000, 0x40000000, 0x42000000
+	case ChipESP32S31:
+		// ESP32-S31: flash (IROM and DROM) mapped at 0x40000000..0x54000000
+		// (esptool ESP32S31ROM MEMORY_MAP). Without this case the S31's
+		// 0x4000xxxx segments miss the default 0x42000000/0x3C000000 windows
+		// and BuildAppImage classifies them as RAM: the app descriptor never
+		// bubbles to segment 0 and the address-sorted SRAM segment (0x2F000000)
+		// lands first, so the IDF bootloader rejects the image with
+		// "Failed to fetch app description header!" / "Factory app partition is
+		// not bootable".
+		return 0x40000000, 0x54000000, 0x40000000, 0x54000000
 	default:
 		// ESP32-S3, C3, C6, H2, ...: flash mapped at 0x42000000.
 		return IROM_START, IROM_END, DROM_START, DROM_END
@@ -679,8 +697,9 @@ func (b *ImageBuilder) bootloaderOffset() uint32 {
 	switch b.chip {
 	case ChipESP32, ChipESP32S2:
 		return 0x1000
-	case ChipESP32P4:
-		// espflash: Chip::boot_address() returns 0x2000 for the ESP32-P4.
+	case ChipESP32P4, ChipESP32S31:
+		// espflash: Chip::boot_address() returns 0x2000 for the ESP32-P4
+		// and the ESP32-S31.
 		return 0x2000
 	default:
 		// ESP32-S3, C3, C6, C61, H2 use 0x0.
@@ -829,6 +848,17 @@ func DefaultPartitionTable(chip Chip, flashSize uint32) []byte {
 
 	// Factory app partition
 	writePartition(&buf, "factory", 0x00, 0x00, appAddr, appSize, 0)
+
+	// ESP32-S31 (16 MB flash): a raw `data` partition right after the 4 MB
+	// factory app (which ends at 0x400000). It holds auxiliary data files so
+	// firmware iterations no longer re-bake them into the app image — the data
+	// is flashed ONCE (espbrew flash --data ...) and survives app re-flashes
+	// because the app blob's erase extent stops well before this offset. Gated
+	// to S31: smaller boards (e.g. 4 MB flash) have no room here and their
+	// bootloader would reject the entry.
+	if chip == ChipESP32S31 && appAddr+appSize <= DataPartitionOffset {
+		writePartition(&buf, "data", 0x01, 0x06, DataPartitionOffset, DataPartitionSize, 0)
+	}
 
 	// Append the MD5 marker entry. The bootloader computes the MD5 over every
 	// byte preceding this entry and compares it against the 16-byte digest

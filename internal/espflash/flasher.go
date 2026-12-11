@@ -304,7 +304,7 @@ func isBusyError(err error) bool {
 //
 //	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 //	defer cancel()
-//	f, err := espflasher.New(ctx, "/dev/ttyUSB0", nil)
+//	f, err := espflash.New(ctx, "/dev/ttyUSB0", nil)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
@@ -355,6 +355,57 @@ func New(ctx context.Context, portName string, opts *FlasherOptions) (*Flasher, 
 	// Connect to the bootloader
 	if err := f.connect(); err != nil {
 		f.port.Close() //nolint:errcheck
+		return nil, err
+	}
+
+	return f, nil
+}
+
+// NewWithPort constructs a Flasher over a caller-supplied serial.Port instead of
+// opening a device node. It exists so tests and host-side harnesses can drive the
+// real espflash-go ROM-bootloader protocol against any transport implementing
+// serial.Port (e.g. an emulated target reached over a TCP socket). Production entry
+// points use New, which opens a real serial device.
+func NewWithPort(ctx context.Context, port serial.Port, opts *FlasherOptions) (*Flasher, error) {
+	if opts == nil {
+		opts = DefaultOptions()
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	// Child context lives for the whole flasher lifetime (see New).
+	childCtx, cancel := context.WithCancel(ctx)
+
+	mode := &serial.Mode{
+		BaudRate: opts.BaudRate,
+		Parity:   serial.NoParity,
+		DataBits: 8,
+		StopBits: serial.OneStopBit,
+	}
+	if err := port.SetMode(mode); err != nil {
+		cancel()
+		return nil, fmt.Errorf("set serial mode: %w", err)
+	}
+
+	// Same connection setup as New(): per-chip command follow-up + context.
+	c := newConn(port, childCtx)
+	c.setCommandPost(commandPostFor(opts.ChipType))
+
+	f := &Flasher{
+		port:        port,
+		conn:        c,
+		opts:        opts,
+		portStr:     "injected-port",
+		currentBaud: opts.BaudRate,
+		ctx:         childCtx,
+		cancel:      cancel,
+		closed:      false,
+	}
+
+	// Connect to the bootloader. The caller is responsible for the target being
+	// in download mode (e.g. esp-emu started with --strap-mode).
+	if err := f.connect(); err != nil {
+		port.Close() //nolint:errcheck
 		return nil, err
 	}
 
@@ -490,8 +541,7 @@ func (f *Flasher) Revision() int {
 // classic DTR/RTS sequences latch the wrong IO0 polarity on the native
 // USB-Serial-JTAG peripheral, so the chip boots the application instead of
 // entering download mode. forceP4Download holds IO0 (DTR) LOW across the EN
-// reset pulse, which reliably latches the P4 into the serial bootloader. See
-// wiki/esp32-p4-flash-solution.md.
+// reset pulse, which reliably latches the P4 into the serial bootloader.
 func (f *Flasher) enterBootloaderReset(port serial.Port, delay time.Duration) {
 	if f.opts.ChipType == ChipESP32P4 {
 		forceP4Download(port)
@@ -510,7 +560,7 @@ func (f *Flasher) enterBootloaderReset(port serial.Port, delay time.Duration) {
 // they fall through to the default case below.
 func isNativeUSBJTAG(chip ChipType) bool {
 	switch chip {
-	case ChipESP32S3, ChipESP32C3, ChipESP32C5, ChipESP32C6, ChipESP32H2:
+	case ChipESP32S3, ChipESP32C3, ChipESP32C5, ChipESP32C6, ChipESP32H2, ChipESP32S31:
 		return true
 	default:
 		return false
@@ -978,7 +1028,7 @@ func (f *Flasher) FlashImage(data []byte, offset uint32, progress ProgressFunc) 
 //
 // Example:
 //
-//	images := []espflasher.ImagePart{
+//	images := []ImagePart{
 //	    {Data: bootloader, Offset: 0x1000},
 //	    {Data: partTable, Offset: 0x8000},
 //	    {Data: app, Offset: 0x10000},

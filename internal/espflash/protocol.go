@@ -81,7 +81,7 @@ const (
 // read loop. The ESP32-P4 ROM defers each reply until the NEXT command
 // arrives (one-command pipeline lag), and a priming-sync backlog can
 // leave many stale frames to drain first, so we allow up to 8 s before
-// giving up on a silent chip. See wiki/esp32-p4-flash-solution.md.
+// giving up on a silent chip.
 //
 // It is a var (not a const) purely so tests can temporarily shorten it
 // to keep the "silent chip fails fast" test fast instead of blocking for
@@ -94,8 +94,7 @@ var p4MaxStaleFrames = 256
 
 // syncPokePayload is the SYNC command frame sent as a follow-up "poke" after
 // every other command. The ESP32-P4 ROM defers a command's reply until the
-// next command is received, so this poke flushes the queued reply. See
-// wiki/esp32-p4-flash-solution.md.
+// next command is received, so this poke flushes the queued reply.
 var syncPokePayload = func() []byte {
 	p := make([]byte, 36)
 	p[0], p[1], p[2], p[3] = 0x07, 0x07, 0x12, 0x20
@@ -262,7 +261,7 @@ type commandResponse struct {
 // flush the queued reply, and (in ROM mode) Drain() the write so the command
 // is fully transmitted before we read. The read loop is guarded by a
 // wall-clock deadline and drains stale frames (poke replies, priming-sync
-// leftovers). See wiki/esp32-p4-flash-solution.md.
+// leftovers).
 func (c *conn) command(opcode byte, data []byte, chk uint32, timeout time.Duration, waitResponse bool) (*commandResponse, error) {
 	if os.Getenv("EB_DEBUG") != "" {
 		fmt.Printf("[DBG command] op=0x%02X waitResponse=%v stub=%v\n", opcode, waitResponse, c.stub)
@@ -281,8 +280,7 @@ func (c *conn) command(opcode byte, data []byte, chk uint32, timeout time.Durati
 	// reading; in stub mode the RAM stub replies immediately, so both are
 	// skipped. Every other chip family uses a plain no-op follow-up, so it
 	// never pokes or drains — this is what keeps the ESP32-S3 from hanging on
-	// tcdrain during the initial sync. An unset post is treated as plain. See
-	// wiki/esp32-p4-flash-solution.md.
+	// tcdrain during the initial sync. An unset post is treated as plain.
 	if c.post != nil {
 		if err := c.post.apply(c); err != nil {
 			return nil, err
@@ -853,8 +851,7 @@ func (c *conn) loadStub(s *stub) error {
 	// MemEnd jump and to let the USB-JTAG/serial link settle. The very
 	// first command sent immediately after OHAI is otherwise lost on the
 	// P4, which previously left the stub appearing silent to the first
-	// command. This mirrors espflash's load_stub() (see
-	// wiki/esp32-p4-flash-solution.md).
+	// command. This mirrors espflash's load_stub().
 	time.Sleep(250 * time.Millisecond)
 	return nil
 }

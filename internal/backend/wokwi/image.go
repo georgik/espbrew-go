@@ -23,8 +23,7 @@ const maxFirstOffset uint32 = 0x20000
 
 // assembleSections converts the firmware received for a Wokwi device into Wokwi
 // flash sections (offset + bytes). The sections are what get uploaded as
-// `flash-<offset>.bin` and referenced in `sim:start` (see
-// wiki/wokwi-sim-api-analysis.md §3).
+// `flash-<offset>.bin` and referenced in `sim:start`.
 //
 // It reuses the exact image-assembly mechanism physical and RUST flashing use:
 //

@@ -10,8 +10,6 @@ import "fmt"
 // command is fully transmitted before we read. In stub mode the RAM stub replies
 // immediately, so both are skipped: Draining there would block forever waiting
 // for a stub that is not reading commands.
-//
-// See wiki/esp32-p4-flash-solution.md.
 type p4CommandPost struct{}
 
 func (p4CommandPost) apply(c *conn) error {

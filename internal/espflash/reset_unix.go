@@ -75,11 +75,9 @@ func tioCMGet(port serial.Port) int {
 }
 
 // forceP4Download enters the ESP32-P4 serial bootloader via the DTR/RTS control
-// lines, using the exact polarity verified on the Conway board (see
-// /tmp/p4probe/main.go forceDownload). The P4 native USB-Serial-JTAG peripheral
-// does not need a USB-JTAG re-enumeration to accept the serial bootloader: holding
-// IO0 (DTR) LOW across the EN reset pulse (RTS) latches the chip into download
-// mode. The polarity on this board is:
+// lines. The P4 native USB-Serial-JTAG peripheral does not need a USB-JTAG
+// re-enumeration to accept the serial bootloader: holding IO0 (DTR) LOW across
+// the EN reset pulse (RTS) latches the chip into download mode. The polarity is:
 //
 //	DTR=true  -> IO0 LOW  -> download mode
 //	DTR=false -> IO0 HIGH -> run application

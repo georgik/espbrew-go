@@ -91,3 +91,25 @@ height    = 0.2375
 path = "/dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_8af3c1772ebef011a552c67948e9de0f-if00-port0"
 disabled = true
 description = "ESP32-S3-Box-3 USB-UART console (not flashable)"
+
+# ---------------------------------------------------------------------------
+# Network device (client mode)
+#
+# A board that speaks the espbrew API over the network — for example a
+# standalone S31 flasher node hosting a target — can be driven directly by the
+# CLI without being registered on a cluster leader. Declare it with an
+# `endpoint` (http:// or https://) instead of a serial `path`, and drive it with
+# the --config flag:
+#
+#   espbrew devices --config espbrew.toml --filter-tag s3-box-3   # list (read-only)
+#   espbrew flash  --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+#
+# Each device's endpoint becomes the cluster URL, so the normal remote-flash
+# path runs unchanged against the board. Replace <board-ip> with the board's
+# address on your network.
+[[devices]]
+endpoint = "http://<board-ip>"
+chip     = "ESP32-S3"
+board_model = "ESP32-S3-BOX-3"
+alias    = "lab-board"
+tags     = ["s3-box-3", "network"]

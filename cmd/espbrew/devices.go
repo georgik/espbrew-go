@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/georgik/espbrew-go/internal/cluster"
+	"github.com/georgik/espbrew-go/internal/config"
 	"github.com/georgik/espbrew-go/internal/device"
 	"github.com/spf13/cobra"
 )
@@ -18,24 +19,81 @@ var devicesCmd = &cobra.Command{
 }
 
 var devicesOpts struct {
-	clusterURL string
-	json       bool
-	espOnly    bool
+	clusterURL  string
+	configPath  string
+	json        bool
+	espOnly     bool
+	filterAlias string
+	filterTags  []string
 }
 
 func init() {
 	devicesCmd.Flags().StringVar(&devicesOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote devices")
+	devicesCmd.Flags().StringVar(&devicesOpts.configPath, "config", "", "espbrew.toml path; list the network devices (http(s) endpoint) matching --filter-*, instead of scanning local ports")
 	devicesCmd.Flags().BoolVar(&devicesOpts.json, "json", false, "Output as JSON")
 	devicesCmd.Flags().BoolVar(&devicesOpts.espOnly, "esp", false, "Show only ESP devices")
+	devicesCmd.Flags().StringVar(&devicesOpts.filterAlias, "filter-alias", "", "Filter network devices by alias")
+	devicesCmd.Flags().StringSliceVar(&devicesOpts.filterTags, "filter-tag", []string{}, "Filter network devices by tags (all must match)")
 
 	rootCmd.AddCommand(devicesCmd)
 }
 
 func runDevices(cmd *cobra.Command, args []string) error {
+	if devicesOpts.configPath != "" {
+		return runDevicesFromConfig()
+	}
 	if devicesOpts.clusterURL != "" {
 		return runDevicesRemote()
 	}
 	return runDevicesLocal()
+}
+
+// runDevicesFromConfig lists the network devices declared in espbrew.toml that
+// match the filter, so a client can see which boards on the network it can
+// drive before flashing. It is the read-only counterpart of runFlashFromConfig.
+func runDevicesFromConfig() error {
+	f := networkDeviceFilter{
+		alias: devicesOpts.filterAlias,
+		tags:  devicesOpts.filterTags,
+	}
+	netDevices, err := resolveNetworkDevices(devicesOpts.configPath, f)
+	if err != nil {
+		return err
+	}
+	if len(netDevices) == 0 {
+		fmt.Println("No network devices match")
+		return nil
+	}
+
+	if devicesOpts.json {
+		type netDev struct {
+			Endpoint string   `json:"endpoint"`
+			ID       string   `json:"id"`
+			Alias    string   `json:"alias"`
+			Chip     string   `json:"chip"`
+			Tags     []string `json:"tags"`
+		}
+		out := make([]netDev, 0, len(netDevices))
+		for _, d := range netDevices {
+			endpoint, _ := d.NetworkBaseURL()
+			out = append(out, netDev{Endpoint: endpoint, ID: d.ID, Alias: d.Alias, Chip: d.ChipType, Tags: d.Tags})
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+	}
+
+	fmt.Printf("Network devices from %s:\n", config.ResolveConfigPath(devicesOpts.configPath))
+	for i, d := range netDevices {
+		endpoint, _ := d.NetworkBaseURL()
+		fmt.Printf("[%d] %s\n", i, endpoint)
+		fmt.Printf("    Alias: %s\n", d.Alias)
+		if d.ChipType != "" {
+			fmt.Printf("    Chip:  %s\n", d.ChipType)
+		}
+		fmt.Printf("    Tags:  %s\n", strings.Join(d.Tags, ", "))
+	}
+	return nil
 }
 
 func runDevicesLocal() error {

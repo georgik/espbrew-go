@@ -7,8 +7,7 @@
 // sysfs per-port "disable" file (internal/powercontrol) requires a privileged
 // pod — a device-cgroup allow rule (like the one the serial Device Plugin
 // grants for /dev/ttyACM*) cannot help, because sysfs is not a device node and
-// the rejection is a capability/mount check, not an open() check. See
-// wiki/non-privileged-power-control-feasibility-report.md.
+// the rejection is a capability/mount check, not an open() check.
 //
 // So the actual port-power switch runs in a tiny, dedicated, privileged
 // "hub-power" service (cmd/espbrew/hubpower.go, deployed as a privileged pod).

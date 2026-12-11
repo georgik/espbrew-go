@@ -20,8 +20,7 @@ import (
 // Client is the Wokwi API client.
 //
 // It speaks the Wokwi Simulation API over WebSocket: the hello handshake,
-// file:upload, sim:start, and the serial-monitor:* command/event pair. The
-// wire contract is documented in wiki/wokwi-sim-api-analysis.md.
+// file:upload, sim:start, and the serial-monitor:* command/event pair.
 type Client struct {
 	transport *Transport
 	connected bool
@@ -254,8 +253,7 @@ func (c *Client) UploadFirmwareFromFlasherArgs(ctx context.Context, path string)
 // UploadFirmware uploads the file at path as its basename and returns the
 // remote name for reference in sim:start. This is the simple single-blob path
 // used by the monitor when only an app image is available; the section-aware
-// UploadFirmwareFromFlasherArgs is the correct path for a bootable ESP-IDF image
-// (see wiki/wokwi-sim-api-analysis.md).
+// UploadFirmwareFromFlasherArgs is the correct path for a bootable ESP-IDF image.
 func (c *Client) UploadFirmware(ctx context.Context, path string) (string, error) {
 	c.mu.Lock()
 	connected := c.connected

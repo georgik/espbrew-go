@@ -8,6 +8,7 @@ Note: Windows users should use `espbrew.exe` instead of `./espbrew` in the examp
 ./espbrew devices              # List all serial devices
 ./espbrew devices --esp        # List only ESP devices
 ./espbrew devices --json       # Output as JSON
+./espbrew devices --config espbrew.toml --filter-tag s3-box-3   # List network devices declared in espbrew.toml
 ```
 
 ### Device Management (Cluster)
@@ -77,7 +78,57 @@ idf.py build
 # Device selection by identity (shared with `monitor`); no --port needed
 ./espbrew --cluster http://leader:8080 flash --filter-alias esp32-c3-lcdkit
 ./espbrew --cluster http://leader:8080 flash --filter-chip ESP32-S3
+
+# Client mode: flash the network devices declared in espbrew.toml (see "Client mode" below)
+./espbrew flash --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+
+# Single-attempt mode (see [Flash behaviour](#flash-behaviour) below)
+./espbrew --cluster http://leader:8080 flash firmware.bin --single-attempt
 ```
+
+### ELF & remote-node flashing
+
+`flash` accepts either a **raw `.bin`** (already at its flash offset) or an **ELF**
+(`.elf` / unextensioned build output). When the image is an ELF, espbrew converts it
+client-side into the contiguous, `0xFF`-padded flash image that the flash target expects:
+
+```
+bootloader  @ 0x00000
+... 0xFF padding ...
+partitions  @ 0x08000
+... 0xFF padding ...
+app         @ 0x10000
+```
+
+The conversion reuses the existing multi-part ESP-image builder and then flattens the parts
+into one blob, so the offsets are already absolute. Consequences for the upload:
+
+- The converted image is uploaded as a single **`.bin`** at offset **`0`** (the blob already
+  carries its own absolute offsets — do not add `--offset`).
+- The target region is **erased first** (`erase: true`), giving a clean slate.
+- For multi-image flashes (`--bootloader … --partitions … --app …`) each part is converted the
+  same way and uploaded individually.
+- **Hash-based flash optimization is skipped for converted ELFs** — it compares raw on-flash
+  bytes, which differ from the source ELF after conversion. To force a re-flash of a target
+  that already holds the same ELF, use `--single-attempt` or flash the raw `.bin`.
+
+This matters when flashing a **remote node** (e.g. the S31 cluster node relaying to the C3 ROM):
+the relay only forwards a byte stream, so the client must do the ELF→flash conversion itself
+because it is the side that knows the project type and chip.
+
+### Node log streaming
+
+During a flash/erase the peer node streams its own detailed `[flash]` trace back over the
+progress WebSocket. espbrew prints each line **verbatim** (it already carries its level prefix
+and newline), interleaved with the progress bar exactly where it happened on the node — so you
+see both the espbrew client output and the node's own log in one console.
+
+### Flash behaviour
+
+- `flash-retries` defaults to **3**; each attempt runs its own reset cycle. Use
+  **`--single-attempt`** to force a single attempt (`flash-retries 1`), disabling auto-retry so
+  you can see the exact failure point when diagnosing a flash.
+- `--monitor` attaches the serial monitor after flashing.
 
 ### Flash Batch (multi-board manifest)
 
@@ -122,6 +173,8 @@ boards:
 - Images come from the board's `build/flash_args` (real offsets honoured) or ESP-IDF
   project detection — no `--chip` needed.
 - Boards flash in parallel; images within a board flash one at a time.
+- Each board honours the same `flash` flags, including `--single-attempt` (single attempt,
+  no auto-retry) — useful for CI where a retry would mask the real failure.
 - Exits **non-zero** if any non-`optional` board fails, so the CI step fails.
 - Optional boards (`optional: true`) that fail are skipped and never fail the batch.
 
@@ -129,6 +182,31 @@ boards:
 concise, annotation-rich report (`::group::`, `::notice::`, `::warning::`, `::error::`)
 instead of the interactive progress bar. Override with `--ci`, `--interactive`,
 `--quiet`/`-q`, or `--verbose`/`-v`.
+
+### Client mode
+
+Normally espbrew drives a target through a cluster node (see [cluster.md](docs/cluster.md)). A board that speaks the espbrew API over the network — for example a standalone S31 flasher node hosting a target — can also be described in `espbrew.toml` and driven directly by the CLI, without that board being registered on a cluster leader.
+
+```bash
+./espbrew devices --config espbrew.toml --filter-tag s3-box-3   # list network devices (read-only)
+./espbrew flash  --config espbrew.toml --filter-tag s3-box-3 firmware.bin
+```
+
+- A device is a network device when it has an `endpoint` (`http://` / `https://`), or its `path` is itself an http(s) URL.
+- `--config` selects those network devices that match the filter (`--filter-alias`, `--filter-tag`, `--filter-chip`, `--filter-board`).
+- Each device's `endpoint` becomes the cluster URL, so the shared remote-flash path (project autodetect, client-side ELF conversion, device selection, progress streaming) runs unchanged against the board.
+- `espbrew devices --config` is read-only: it reports what the config says is reachable, but does not contact the board.
+
+```toml
+[[devices]]
+endpoint = "http://<board-ip>"
+chip     = "ESP32-S3"
+board_model = "ESP32-S3-BOX-3"
+alias    = "lab-board"
+tags     = ["s3-box-3", "network"]
+```
+
+The `--config` flag is checked before `--cluster` in `flash`, because `ESPBREW_CLUSTER` is often set in the environment and an explicit `--config` must win.
 
 ### Monitor
 

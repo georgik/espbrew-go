@@ -17,6 +17,14 @@ func TestBootloaderOffset_AllChips(t *testing.T) {
 		{"ESP32-C6", 0x0},
 		{"ESP32-H2", 0x0},
 		{"ESP32-P4", 0x2000},
+		{"ESP32-S31", 0x2000},
+		// CLI spelling (lowercase, no hyphen) — what `--chip esp32s31` passes.
+		// This spelling used to silently miss the uppercase switch and fall
+		// back to offset 0, bricking the S31 boot.
+		{"esp32s31", 0x2000},
+		{"esp32-s31", 0x2000},
+		{"esp32c3", 0x0},
+		{"esp32p4", 0x2000},
 	}
 
 	for _, tt := range tests {

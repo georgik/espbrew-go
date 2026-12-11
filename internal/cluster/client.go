@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +24,10 @@ const (
 	defaultMaxRetries  = 3
 	defaultRetryDelay  = 1 * time.Second
 	defaultHTTPTimeout = 10 * time.Second
+	// resetTargetTimeout bounds a target-reset (restart) request.  The node
+	// hardware-resets the espbrew-target and waits for it to re-enumerate, which
+	// can take a few seconds; this is deliberately generous and one-shot (no retry).
+	resetTargetTimeout = 20 * time.Second
 )
 
 type Client struct {
@@ -401,6 +406,15 @@ type PowerDeviceResponse struct {
 	Sleeping bool   `json:"sleeping"` // current power state on the leader
 }
 
+// ResetTargetResponse reports the outcome of a target-reset (restart) request.
+// The espbrew-node hardware-resets the espbrew-target attached to its USB host
+// port and returns synchronously.
+type ResetTargetResponse struct {
+	Status  string `json:"status"`  // "ok" on success
+	Message string `json:"message"` // human-readable detail
+	Error   string `json:"error,omitempty"`
+}
+
 // ReadFlashRequest represents a request to read flash memory
 type ReadFlashRequest struct {
 	DevicePath string `json:"device_path"`
@@ -436,6 +450,54 @@ func (c *Client) UploadFirmware(filePath string) (*FlashUploadResponse, error) {
 	_, err = io.Copy(part, file)
 	if err != nil {
 		return nil, fmt.Errorf("copy file: %w", err)
+	}
+
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("close writer: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", c.baseURL+"/api/v1/flash/upload", &body)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+
+	resp, err := c.doWithRetry(req)
+	if err != nil {
+		return nil, fmt.Errorf("upload failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var uploadResp FlashUploadResponse
+	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
+		return nil, fmt.Errorf("decode response: %w", err)
+	}
+
+	return &uploadResp, nil
+}
+
+// UploadFirmwareBytes uploads an in-memory firmware blob to the cluster's flash
+// upload endpoint. It is the byte-level counterpart to UploadFirmware and lets
+// callers (e.g. the ELF path in runFlashRemote) convert a file on the fly and
+// upload the converted bytes instead of the raw file. `name` is the form-field
+// filename reported to the server.
+func (c *Client) UploadFirmwareBytes(name string, data []byte) (*FlashUploadResponse, error) {
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+
+	part, err := writer.CreateFormFile("firmware", name)
+	if err != nil {
+		return nil, fmt.Errorf("create form file: %w", err)
+	}
+
+	if _, err := part.Write(data); err != nil {
+		return nil, fmt.Errorf("copy firmware: %w", err)
 	}
 
 	if err := writer.Close(); err != nil {
@@ -565,6 +627,49 @@ func (c *Client) PowerDevice(alias string, on bool) (*PowerDeviceResponse, error
 	}
 
 	return &powerResp, nil
+}
+
+// ResetTarget hardware-resets (restarts) the espbrew-target attached to an
+// espbrew-node.  The node performs the reset synchronously and returns the
+// outcome, so this call blocks until the target has been reset (or it fails).
+//
+// This deliberately does NOT use doWithRetry: a reset is a one-shot action, and
+// retrying a failed reset (e.g. "no target connected") would just re-trigger it
+// pointlessly.  The node can take a few seconds to reset + re-enumerate the
+// target, so the request carries a generous context deadline.
+func (c *Client) ResetTarget() (*ResetTargetResponse, error) {
+	httpReq, err := http.NewRequest("POST", c.baseURL+"/api/v1/target/reset", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	// Reset is a one-shot, potentially slow operation (the node hardware-resets
+	// the target and waits for it to re-enumerate).  Use a dedicated client with
+	// a generous timeout rather than the shared default, and do NOT retry.
+	resetClient := &http.Client{Timeout: resetTargetTimeout}
+	resp, err := resetClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	bodyBytes, _ := io.ReadAll(resp.Body)
+	var resetResp ResetTargetResponse
+	_ = json.Unmarshal(bodyBytes, &resetResp)
+
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(resetResp.Error)
+		if msg == "" {
+			msg = strings.TrimSpace(string(bodyBytes))
+		}
+		if msg == "" {
+			msg = resp.Status
+		}
+		return nil, fmt.Errorf("status %d: %s", resp.StatusCode, msg)
+	}
+
+	return &resetResp, nil
 }
 
 // ReadFlash submits a flash read job to the cluster
@@ -720,6 +825,10 @@ type ProgressMessage struct {
 	Progress int    `json:"progress,omitempty"`
 	Status   string `json:"status,omitempty"`
 	Error    string `json:"error,omitempty"`
+	// Line carries a slice of the S31 node's own log output (its `[flash]`
+	// trace), streamed over the same progress WebSocket so the operator sees
+	// both the espbrew client and the S31 in one console.
+	Line string `json:"line,omitempty"`
 }
 
 type ProgressClient struct {
