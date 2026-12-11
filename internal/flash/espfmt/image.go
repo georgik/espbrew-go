@@ -45,11 +45,11 @@ const (
 	ESP_PARTITION_MD5_OFFSET   = 16
 	ESP_PARTITION_PADDING_BYTE = 0xFF
 
-	// Raw `data` partition for the ESP32-S31 (Korvo-1, 16 MB flash). It sits
+	// Raw `data` partition for the ESP32-S31 (16 MB flash layout). It sits
 	// right after the 4 MB factory app partition (0x10000 + 0x3F0000 = 0x400000)
-	// and is 2 MB large, holding the game DAT files (MAIN.DAT / SIRIEL35.DAT).
-	// The app reads them at a fixed flash offset; see siriel-embedded's
-	// flash_dat.rs. Flashed once via `espbrew flash --data ...`.
+	// and is 2 MB large, holding auxiliary data files (e.g. game assets) that
+	// the app reads at a fixed flash offset. Flashed once via
+	// `espbrew flash --data ...` so firmware iterations skip re-baking it.
 	DataPartitionOffset = 0x400000
 	DataPartitionSize   = 0x200000
 )
@@ -849,13 +849,13 @@ func DefaultPartitionTable(chip Chip, flashSize uint32) []byte {
 	// Factory app partition
 	writePartition(&buf, "factory", 0x00, 0x00, appAddr, appSize, 0)
 
-	// ESP32-S31 (Korvo-1, 16 MB flash): a raw `data` partition right after the
-	// 4 MB factory app (which ends at 0x400000). It holds the game DAT files
-	// (MAIN.DAT / SIRIEL35.DAT) so firmware iterations no longer re-bake ~1.1 MB
-	// into the app image — the data is flashed ONCE (espbrew flash --data ...)
-	// and survives app re-flashes because the app blob's erase extent stops well
-	// before this offset. Gated to S31: other boards (e.g. the 4 MB S3-BOX-3)
-	// have no room here and their bootloader would reject the entry.
+	// ESP32-S31 (16 MB flash): a raw `data` partition right after the 4 MB
+	// factory app (which ends at 0x400000). It holds auxiliary data files so
+	// firmware iterations no longer re-bake them into the app image — the data
+	// is flashed ONCE (espbrew flash --data ...) and survives app re-flashes
+	// because the app blob's erase extent stops well before this offset. Gated
+	// to S31: smaller boards (e.g. 4 MB flash) have no room here and their
+	// bootloader would reject the entry.
 	if chip == ChipESP32S31 && appAddr+appSize <= DataPartitionOffset {
 		writePartition(&buf, "data", 0x01, 0x06, DataPartitionOffset, DataPartitionSize, 0)
 	}

@@ -172,7 +172,7 @@ func (f *Flasher) Flash(ctx context.Context, req *FlashRequest) *FlashResult {
 		// pipeline lag needs. espflash's known-working path for P4 is ROM
 		// mode (--no-stub): no stub, uncompressed flash, Drain() applied.
 		// Skip the stub so the ROM bootloader handles the flash directly,
-		// mirroring espflash exactly. See wiki/esp32-p4-flash-solution.md.
+		// mirroring espflash exactly.
 		if req.Chip == chips.ChipESP32P4 {
 			espOpts.SkipStub = true
 		}
@@ -436,7 +436,7 @@ func (f *Flasher) flashVirtual(ctx context.Context, req *FlashRequest) *FlashRes
 	}
 }
 
-// flashLogger adapts espflasher logging to zerolog
+// flashLogger adapts espflash logging to zerolog
 type flashLogger struct {
 	port string
 }
@@ -448,7 +448,7 @@ func (l *flashLogger) Logf(format string, args ...interface{}) {
 // Monitor opens a serial monitor for the device
 func (f *Flasher) Monitor(ctx context.Context, port string) (io.ReadCloser, error) {
 	// TODO: Implement serial monitor using go.bug.st/serial directly
-	// The espflasher library doesn't expose a monitor API
+	// The espflash package doesn't expose a monitor API
 	return nil, fmt.Errorf("monitor not yet implemented - use external terminal")
 }
 

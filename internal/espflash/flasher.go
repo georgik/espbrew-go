@@ -304,7 +304,7 @@ func isBusyError(err error) bool {
 //
 //	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 //	defer cancel()
-//	f, err := espflasher.New(ctx, "/dev/ttyUSB0", nil)
+//	f, err := espflash.New(ctx, "/dev/ttyUSB0", nil)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
@@ -541,8 +541,7 @@ func (f *Flasher) Revision() int {
 // classic DTR/RTS sequences latch the wrong IO0 polarity on the native
 // USB-Serial-JTAG peripheral, so the chip boots the application instead of
 // entering download mode. forceP4Download holds IO0 (DTR) LOW across the EN
-// reset pulse, which reliably latches the P4 into the serial bootloader. See
-// wiki/esp32-p4-flash-solution.md.
+// reset pulse, which reliably latches the P4 into the serial bootloader.
 func (f *Flasher) enterBootloaderReset(port serial.Port, delay time.Duration) {
 	if f.opts.ChipType == ChipESP32P4 {
 		forceP4Download(port)
@@ -1029,7 +1028,7 @@ func (f *Flasher) FlashImage(data []byte, offset uint32, progress ProgressFunc) 
 //
 // Example:
 //
-//	images := []espflasher.ImagePart{
+//	images := []ImagePart{
 //	    {Data: bootloader, Offset: 0x1000},
 //	    {Data: partTable, Offset: 0x8000},
 //	    {Data: app, Offset: 0x10000},

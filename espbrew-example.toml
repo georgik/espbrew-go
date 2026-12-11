@@ -111,5 +111,5 @@ description = "ESP32-S3-Box-3 USB-UART console (not flashable)"
 endpoint = "http://<board-ip>"
 chip     = "ESP32-S3"
 board_model = "ESP32-S3-BOX-3"
-alias    = "korvo-board"
+alias    = "lab-board"
 tags     = ["s3-box-3", "network"]

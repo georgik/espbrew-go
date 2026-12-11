@@ -391,8 +391,8 @@ espbrew snap --filter-alias "${BOARD}" \
 ```
 
 This is exactly the approach used by the
-[esp32-conways-game-of-life-rs flash workflow](../wiki/espbrew-flash-pages-workflow-report.md),
-which dropped its external `zip` step entirely once espbrew could produce the archive itself.
+[esp32-conways-game-of-life-rs](https://github.com/georgik/esp32-conways-game-of-life-rs)
+flash workflow, which dropped its external `zip` step entirely once espbrew could produce the archive itself.
 
 ## Integration with FlashHash
 

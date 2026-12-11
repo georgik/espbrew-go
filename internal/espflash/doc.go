@@ -1,4 +1,4 @@
-// Package espflasher provides a Go library for flashing firmware to Espressif
+// Package espflash provides a Go library for flashing firmware to Espressif
 // ESP8266 and ESP32-family microcontrollers over a serial (UART) connection.
 // It implements the serial bootloader protocol used by the ESP ROM bootloader,
 // supporting the following chip families:
@@ -18,7 +18,8 @@
 //
 // To flash a .bin file to a connected ESP device:
 //
-//	flasher, err := espflasher.New("/dev/ttyUSB0", nil)
+//	ctx := context.Background()
+//	flasher, err := espflash.New(ctx, "/dev/ttyUSB0", nil)
 //	if err != nil {
 //	    log.Fatal(err)
 //	}

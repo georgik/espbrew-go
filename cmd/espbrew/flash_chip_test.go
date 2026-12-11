@@ -6,8 +6,8 @@ import (
 	"github.com/georgik/espbrew-go/internal/chips"
 )
 
-// TestChipInFeaturesS31 guards the chip feature list against the siriel
-// style Cargo.toml, where the chip is named in an esp-hal features array:
+// TestChipInFeaturesS31 guards the chip feature list against a typical
+// esp-hal Cargo.toml, where the chip is named in an esp-hal features array:
 //
 //	esp-hal = { git = "...", features = ["esp32s31", "unstable"] }
 //

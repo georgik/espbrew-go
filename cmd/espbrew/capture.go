@@ -20,7 +20,7 @@ var captureCmd = &cobra.Command{
 
 By default this captures from a local USB camera attached to this machine.
 
-For a board that speaks the espbrew camera API over HTTP (e.g. a Korvo-1
+For a board that speaks the espbrew camera API over HTTP (e.g. an ESP32-S3
 board with an onboard DVP camera), target the board directly with --board;
 the board has a single camera, so nothing needs to be selected:
 

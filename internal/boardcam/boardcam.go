@@ -1,6 +1,6 @@
 // Package boardcam talks to a board that speaks the espbrew camera API over
-// HTTP — the API served by the camera_server component in
-// repos/s31_c3_flasher (GET /api/v1/cameras, POST /api/v1/cameras/capture).
+// HTTP (GET /api/v1/cameras, POST /api/v1/cameras/capture) — the API served
+// by board firmware that embeds a camera.
 //
 // This is deliberately separate from the other two capture paths in espbrew:
 //
@@ -10,8 +10,8 @@
 //     leader node that manages USB-attached devices.
 //
 // Here the board *is* the camera and is reached directly over its own network
-// address (e.g. a Korvo-1 board on Wi-Fi). There is no USB hop and no leader in
-// between, so the client talks to the board's HTTP API straight on.
+// address (e.g. an ESP32-S3 board on Wi-Fi). There is no USB hop and no leader
+// in between, so the client talks to the board's HTTP API straight on.
 package boardcam
 
 import (

@@ -6,11 +6,11 @@ import (
 )
 
 // DataPartitionOffset is the flash offset of the raw `data` partition used by
-// the ESP32-S31 (Korvo-1) for the game DAT files. Re-exported from espfmt so
-// the flash command and the partition-table generator stay in lockstep.
+// the ESP32-S31 for auxiliary data files. Re-exported from espfmt so the flash
+// command and the partition-table generator stay in lockstep.
 const DataPartitionOffset = espfmt.DataPartitionOffset
 
-// Bootloader offsets from espflasher chip definitions.
+// Bootloader flash offsets per chip family (where the bootloader image lives).
 // These are the flash offsets where bootloader images are located.
 const (
 	BootloaderOffsetESP8266 = 0x0

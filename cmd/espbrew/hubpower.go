@@ -25,8 +25,7 @@ import (
 // by talking to it instead of running the privileged sysfs write itself.
 //
 // It runs in a dedicated privileged pod (that pod mounts /sys read-write,
-// which is the only thing the kernel allows to flip a hub port's power — see
-// deploy/deployment.yaml and wiki/non-privileged-power-control-feasibility-report.md).
+// which is the only thing the kernel allows to flip a hub port's power).
 // This binary is otherwise just the normal espbrew, so the "one codebase,
 // switch config" model holds: the same image runs both the leader and this
 // service. The leader talks to it over the cluster network via the

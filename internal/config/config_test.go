@@ -57,7 +57,7 @@ func TestDeviceConfigTagsAndBoardModel(t *testing.T) {
 endpoint = "http://<board-ip>"
 chip = "ESP32-S3"
 board_model = "ESP32-S3-BOX-3"
-alias = "korvo-board"
+alias = "lab-board"
 tags = ["s3-box-3", "network"]
 `
 	tmp := t.TempDir() + "/espbrew.toml"

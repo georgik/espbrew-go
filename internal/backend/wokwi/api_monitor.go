@@ -219,7 +219,7 @@ func (m *APIMonitor) serialMonitor() {
 				return
 			}
 			// The Wokwi protocol delivers serial bytes as a numeric array
-			// under payload.bytes (see wiki/wokwi-sim-api-analysis.md §2).
+			// under payload.bytes.
 			data := m.client.ReadSerialBytes(event)
 			if len(data) == 0 {
 				continue

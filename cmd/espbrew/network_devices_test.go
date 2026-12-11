@@ -11,7 +11,7 @@ import (
 func TestNetworkDeviceFilterMatchesConfig(t *testing.T) {
 	dev := config.DeviceConfig{
 		ID:       "board-1",
-		Alias:    "korvo-board",
+		Alias:    "lab-board",
 		ChipType: "ESP32-S3",
 		Tags:     []string{"s3-box-3", "network"},
 	}
@@ -24,7 +24,7 @@ func TestNetworkDeviceFilterMatchesConfig(t *testing.T) {
 		{"matches all tags", networkDeviceFilter{tags: []string{"s3-box-3", "network"}}, true},
 		{"matches subset of tags", networkDeviceFilter{tags: []string{"s3-box-3"}}, true},
 		{"missing tag", networkDeviceFilter{tags: []string{"usb"}}, false},
-		{"matches alias", networkDeviceFilter{alias: "korvo-board"}, true},
+		{"matches alias", networkDeviceFilter{alias: "lab-board"}, true},
 		{"wrong alias", networkDeviceFilter{alias: "other"}, false},
 		{"matches chip case-insensitively", networkDeviceFilter{chipType: "esp32s3"}, true},
 		{"wrong chip", networkDeviceFilter{chipType: "ESP32-C3"}, false},
@@ -53,7 +53,7 @@ func TestResolveNetworkDevices(t *testing.T) {
 [[devices]]
 endpoint = "http://<board-ip>"
 chip = "ESP32-S3"
-alias = "korvo-board"
+alias = "lab-board"
 tags = ["s3-box-3"]
 
 [[devices]]
@@ -82,7 +82,7 @@ func TestResolveNetworkDevicesNoMatch(t *testing.T) {
 [[devices]]
 endpoint = "http://<board-ip>"
 chip = "ESP32-S3"
-alias = "korvo-board"
+alias = "lab-board"
 tags = ["s3-box-3"]
 `)
 	got, err := resolveNetworkDevices(path, networkDeviceFilter{tags: []string{"does-not-exist"}})

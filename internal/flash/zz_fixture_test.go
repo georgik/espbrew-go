@@ -5,16 +5,8 @@ import (
 	"testing"
 )
 
-// investigationFixture is the path to a prebuilt firmware ELF used by the
-// P4 investigation tests (bootloader/app header dumps, reset sweep, ...).
-//
-// It lives in a separate example project under repos/ and is only present on
-// the developer's machine, not in CI. The tests below read it through
-// readFixtureOrSkip, which skips (instead of failing) when the file is
-// absent, so the investigation suite stays green in CI while still running
-// locally where the fixture exists.
 // investigationFixture resolves the P4 investigation ELF from the
-// EB_INVESTIGATION_ELF environment variable. It lives in a sibling example
+// EB_INVESTIGATION_ELF environment variable. It lives in a separate example
 // project and is only present on the developer's machine, not in CI.
 func investigationFixture() string { return fixtureFromEnv("EB_INVESTIGATION_ELF") }
 

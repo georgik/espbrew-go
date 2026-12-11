@@ -165,16 +165,16 @@ espbrew capture out.jpg               # custom output path
 
 ### Board capture (a board that *is* the camera)
 
-A board that speaks the espbrew camera API over HTTP — e.g. a Korvo-1 with an
-onboard DVP camera served by its own `camera_server` — is captured directly, with
-no USB camera or cluster leader in between:
+A board that speaks the espbrew camera API over HTTP — e.g. an ESP32-S3 board
+with an onboard DVP camera served by its own camera component — is captured
+directly, with no USB camera or cluster leader in between:
 
 ```bash
 espbrew cameras --board http://<board-ip>          # list the board's cameras
 espbrew capture --board http://<board-ip> out.jpg  # capture a single JPEG
 ```
 
-The Korvo-1 exposes exactly one (auto-associated) camera, so there is nothing to
+Such a board exposes exactly one (auto-associated) camera, so there is nothing to
 select. The board returns the JPEG base64-encoded inside the JSON payload; the CLI
 decodes it and writes the file. See `docs/camera-support.md` for detail.
 
@@ -238,7 +238,7 @@ Normally espbrew drives a target through a cluster node (see [cluster.md](docs/c
 endpoint = "http://<board-ip>"
 chip     = "ESP32-S3"
 board_model = "ESP32-S3-BOX-3"
-alias    = "korvo-board"
+alias    = "lab-board"
 tags     = ["s3-box-3", "network"]
 ```
 

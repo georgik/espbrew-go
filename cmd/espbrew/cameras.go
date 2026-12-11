@@ -16,7 +16,7 @@ var camerasCmd = &cobra.Command{
 Shows camera name, ID, backend, and device path for each discovered camera.
 
 With --board, list the cameras reported by a board that speaks the espbrew
-camera API over HTTP (e.g. a Korvo-1 board) instead of the local system:
+camera API over HTTP (e.g. an ESP32-S3 board) instead of the local system:
 
   espbrew cameras --board http://<board-ip>`,
 	RunE: runCameras,
@@ -62,8 +62,8 @@ func runCameras(cmd *cobra.Command, args []string) error {
 }
 
 // runBoardCameras lists the cameras a board reports via the espbrew camera API.
-// The S31/Korvo board exposes exactly one camera, so there is nothing to
-// select — it is simply reported here.
+// A board with the espbrew camera API exposes exactly one camera, so there is
+// nothing to select — it is simply reported here.
 func runBoardCameras(boardURL string) error {
 	client := boardcam.NewClient(boardURL)
 	cameras, err := client.List()
