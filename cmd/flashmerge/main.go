@@ -10,6 +10,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/georgik/espbrew-go/internal/chips"
@@ -17,13 +18,25 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 4 {
-		fmt.Fprintln(os.Stderr, "usage: flashmerge <chip|esp32s3|esp32c3|esp32p4> <elf> <out.bin>")
+	if len(os.Args) != 4 && len(os.Args) != 5 {
+		fmt.Fprintln(os.Stderr, "usage: flashmerge <chip|esp32s3|esp32c3|esp32p4> <elf> <out.bin> [revision]")
+		fmt.Fprintln(os.Stderr, "  revision: IDF major*100+minor (v3.1 -> 301); ESP32-P4 defaults to 300 (v3 bootloader variant)")
 		os.Exit(2)
 	}
 	chipName := os.Args[1]
 	elfPath := os.Args[2]
 	outPath := os.Args[3]
+	revision := 0
+	if len(os.Args) == 5 {
+		n, err := strconv.Atoi(os.Args[4])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "bad revision %q\n", os.Args[4])
+			os.Exit(2)
+		}
+		revision = n
+	} else if strings.ToLower(chipName) == "esp32p4" || strings.ToLower(chipName) == "p4" {
+		revision = 300 // mirror espbrew's P4 default: current P4 silicon is rev >= 3.0
+	}
 
 	var chip chips.Chip
 	switch strings.ToLower(chipName) {
@@ -44,7 +57,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	img, err := flash.ConvertELFToESPImage(elf, chip, 0)
+	img, err := flash.ConvertELFToESPImage(elf, chip, revision)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "convert:", err)
 		os.Exit(1)

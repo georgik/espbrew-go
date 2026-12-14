@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,7 @@ var flashOpts struct {
 	offset          int
 	preset          string
 	chip            string
+	chipRev         string // target chip revision (e.g. "3.1" or "301"); selects the ESP32-P4 bootloader variant
 	flashMode       string
 	flashFreq       string
 	flashSize       string
@@ -86,6 +88,7 @@ func init() {
 	flashCmd.Flags().IntVar(&flashOpts.offset, "offset", 0, "Flash offset (default 0x0, ignored with --preset)")
 	flashCmd.Flags().StringVar(&flashOpts.preset, "preset", "app", "Offset preset: bootloader, partitions, app")
 	flashCmd.Flags().StringVar(&flashOpts.chip, "chip", "auto", "Chip type (auto, esp8266, esp32, esp32s2, esp32s3, esp32c3, esp32c6, esp32h2, esp32p4)")
+	flashCmd.Flags().StringVar(&flashOpts.chipRev, "chip-rev", "", "Target chip revision, e.g. 3.1 or 301 (ESP32-P4: >=3.0 selects the v3 bootloader variant; default 3.0)")
 	flashCmd.Flags().StringVar(&flashOpts.flashMode, "fm", "keep", "Flash mode (keep, qio, qout, dio, dout)")
 	flashCmd.Flags().StringVar(&flashOpts.flashFreq, "ff", "keep", "Flash frequency (keep, 80m, 40m, 26m, 20m)")
 	flashCmd.Flags().StringVar(&flashOpts.flashSize, "fs", "keep", "Flash size (keep, 1MB, 2MB, 4MB, 8MB, 16MB)")
@@ -468,6 +471,32 @@ func resolveFlashChip() chips.Chip {
 	return detectedChip
 }
 
+// resolveFlashRevision returns the target chip revision in IDF's
+// major*100+minor form (v3.1 -> 301), used to pick the revision-aware
+// ESP32-P4 bootloader variant (rev >= 3.0 -> v3, else v0).
+//
+// --chip-rev accepts "3.1", "301", "1.3" or "100". When unset, ESP32-P4
+// defaults to 300: current P4 boards (Function EV v3.0/v3.1, esp-emu's P4 ROM
+// serving v3.0..v3.99) are all rev >= 3.0, and the v0 variant only covers
+// rev 1.0-1.99. Other chips ignore the revision entirely.
+func resolveFlashRevision(chip chips.Chip) int {
+	if flashOpts.chipRev != "" {
+		s := flashOpts.chipRev
+		var major, minor int
+		if _, err := fmt.Sscanf(s, "%d.%d", &major, &minor); err == nil && strings.Contains(s, ".") {
+			return major*100 + minor
+		}
+		if n, err := strconv.Atoi(s); err == nil {
+			return n
+		}
+		log.Warn().Str("chip_rev", s).Msg("Unparsable --chip-rev, using default")
+	}
+	if chip == chips.ChipESP32P4 {
+		return 300
+	}
+	return 0
+}
+
 // flashImagePayload is the resolved upload payload for a single flash image. For
 // a plain binary it carries the file bytes unchanged; for an ELF it carries the
 // compact flash image produced by client-side conversion.
@@ -502,16 +531,24 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 	}
 
 	var converted []byte
-	// Rust no_std projects need a *correct* partition table to boot, so flash
-	// the partition table + app together at the partition offset. The target's
-	// existing bootloader is reused (it is not merged from a generic
-	// esp-download image, which it may not be compatible with). This fixes the
-	// "partition 2 invalid" boot error on the S3-BOX-3 while keeping its
-	// known-good bootloader. ESP-IDF / TinyGo projects keep the full merged
-	// image (bootloader + partition table + app) which carries its own absolute
-	// offsets and is flashed at 0.
-	if detectedRustPartAndApp {
-		converted, err = flashlib.ConvertELFToPartitionAndAppImage(data, chip, 0)
+	// Rust no_std projects need a *correct* partition table to boot. On S3/C3
+	// targets the partition table + app are flashed together at the partition
+	// offset and the target's existing bootloader is reused (the S3-BOX-3 has a
+	// custom bootloader that a generic esp-download image may not replace);
+	// that fixed the "partition 2 invalid" boot error there.
+	//
+	// ESP32-P4 is different: the bootloader's OWN header spi_size field drives
+	// the partition-table verification (the ROM seeds g_rom_flashchip.chip_size
+	// from it — it is NOT the detected chip size). A target whose existing
+	// bootloader declares a different flash size than the generated partition
+	// table aborts the boot ("partition 2 invalid ... exceeds flash chip size").
+	// So on P4 we flash the FULL image — espbrew's own revision-aware
+	// bootloader, patched to declare the same flash size as the partition
+	// table — instead of trusting whatever bootloader is already on the target.
+	// ESP-IDF / TinyGo projects keep the full merged image at offset 0 as well.
+	rev := resolveFlashRevision(chip)
+	if detectedRustPartAndApp && chip != chips.ChipESP32P4 {
+		converted, err = flashlib.ConvertELFToPartitionAndAppImage(data, chip, rev)
 		if err != nil {
 			return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 		}
@@ -533,7 +570,7 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 		return payload, nil
 	}
 
-	converted, err = flashlib.ConvertELFToFlashImage(data, chip, 0)
+	converted, err = flashlib.ConvertELFToFlashImage(data, chip, rev)
 	if err != nil {
 		return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 	}
@@ -600,14 +637,19 @@ func runFlashRemote(args []string) error {
 
 		var converted []byte
 		// Rust no_std projects need a *correct* partition table to boot, so
-		// flash the partition table + app together at the partition offset. The
-		// target's existing bootloader is reused (it is not merged from a
-		// generic esp-download image, which it may not be compatible with). This
-		// fixes the "partition 2 invalid" boot error on the S3-BOX-3 while
-		// keeping its known-good bootloader. Other project types keep the full
-		// merged image (bootloader + partition table + app) flashed at offset 0.
-		if detectedRustPartAndApp {
-			converted, err = flashlib.ConvertELFToPartitionAndAppImage(firmwareData, chip, 0)
+		// flash the partition table + app together at the partition offset and
+		// reuse the target's existing bootloader (the S3-BOX-3 has a custom
+		// one). This fixes the "partition 2 invalid" boot error on the S3-BOX-3.
+		//
+		// ESP32-P4 instead takes the FULL image (bootloader + partition table +
+		// app at offset 0): the bootloader's own header spi_size field drives
+		// the partition-table verification, so a target bootloader declaring a
+		// different flash size than the generated partition table aborts the
+		// boot. espbrew's own revision-aware bootloader, patched to declare the
+		// same size as the partition table, removes that mismatch.
+		rev := resolveFlashRevision(chip)
+		if detectedRustPartAndApp && chip != chips.ChipESP32P4 {
+			converted, err = flashlib.ConvertELFToPartitionAndAppImage(firmwareData, chip, rev)
 			if err != nil {
 				return fmt.Errorf("convert ELF to flash image: %w", err)
 			}
@@ -620,7 +662,7 @@ func runFlashRemote(args []string) error {
 				Str("chip", chip.String()).
 				Msg("Converted ELF to partition-table+app flash image (Rust project)")
 		} else {
-			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, 0)
+			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, rev)
 			if err != nil {
 				return fmt.Errorf("convert ELF to flash image: %w", err)
 			}

@@ -77,12 +77,21 @@ func ConvertELFToESPImage(elfData []byte, chip chips.Chip, revision int) ([]byte
 		// before flashing, defaulting to the chip's default frequency (40 MHz
 		// for P4). We replicate that here so the image boots the same way.
 		//
-		// espflash uses the default flash size (4 MB) and the default
-		// frequency; the frequency nibble (0x0 = 40 MHz) is what sets the read
-		// speed, giving flash-config byte 0x20.
+		// The frequency nibble (0x0 = 40 MHz) is what sets the read speed.
+		//
+		// The size nibble matters just as much: the bootloader prints
+		// "SPI Flash Size" from its own header's spi_size field, and the ROM
+		// seeds g_rom_flashchip.chip_size from the same field — the partition
+		// table verification (esp_partition_table_verify) checks every
+		// partition against THAT value, not against the detected chip size.
+		// The bundled espflash P4 bootloaders ship spi_size=2MB; flashing them
+		// verbatim next to a 16MB partition table aborts the boot with
+		// "partition 2 invalid ... exceeds flash chip size 0x200000". Patch
+		// the header so the bootloader declares the SAME flash size the
+		// partition table was generated for.
 		bootloader = espfmt.PatchBootloaderFlashConfig(
 			bootloader,
-			espfmt.FlashSize4MB,
+			espfmt.FlashSizeFromMB(uint32(flashSize/(1024*1024))),
 			espfmt.FlashFreq40MHz,
 		)
 		builder.SetBootloader(bootloader)
