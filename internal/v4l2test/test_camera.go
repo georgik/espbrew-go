@@ -189,10 +189,13 @@ func testCapture(dev *device.Device) {
 
 	fmt.Println("✓ Capture started, waiting for frame...")
 
-	// Wait for first frame (with timeout)
+	// Wait for first frame (with timeout). go4vl 0.8.x replaced GetOutput()
+	// (<-chan []byte) with GetFrames() (<-chan *Frame); the frame data is only
+	// valid until Release(), so print the size and release immediately.
 	select {
-	case frame := <-dev.GetOutput():
-		fmt.Printf("✓ Captured frame: %d bytes\n", len(frame))
+	case frame := <-dev.GetFrames():
+		fmt.Printf("✓ Captured frame: %d bytes\n", len(frame.Data))
+		frame.Release()
 	case <-ctx.Done():
 		fmt.Println("✗ Capture timeout")
 	}
