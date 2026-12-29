@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func TestResetModeString(t *testing.T) {
@@ -45,6 +46,9 @@ func TestDefaultOptions(t *testing.T) {
 	}
 	if opts.ConnectAttempts != 9 {
 		t.Errorf("ConnectAttempts = %d, want 9", opts.ConnectAttempts)
+	}
+	if opts.OpenTimeout != 10*time.Second {
+		t.Errorf("OpenTimeout = %v, want 10s (hang budget: a wedged port must fail fast)", opts.OpenTimeout)
 	}
 	if !opts.Compress {
 		t.Error("Compress should default to true")

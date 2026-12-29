@@ -44,6 +44,15 @@ const maxFlashPartAttempts = 3
 // command. See reconnect().
 const maxReconnectAttempts = 1
 
+// connectTimeout is the wall-clock budget for the whole connect phase (reset
+// + sync attempts). A chip that never answers sync must fail fast with a clear
+// error instead of burning minutes in the retry loops: each connect attempt can
+// run 5 sync commands (each with its own read deadline) plus a port reopen, so
+// without an overall cap a dead board looked like a multi-minute hang.
+//
+// It is a var (not a const) so tests can shorten it.
+var connectTimeout = 20 * time.Second
+
 // reconnectSettleDelay gives the chip time out of its overflow lockup (and lets
 // the USB/UART link settle) before we retry the reset+sync+attach.
 const reconnectSettleDelay = 200 * time.Millisecond
@@ -89,7 +98,8 @@ type FlasherOptions struct {
 	// wiki/espbrew-local-flash-hang.md) can block it indefinitely. Each open
 	// attempt therefore runs under this wall-clock cap so a blocked open
 	// surfaces as an error instead of a silent hang. 0 disables the cap.
-	// Default: 30s.
+	// Default: 10s — a hang must surface well inside the 20 s budget for a
+	// whole operation (see connectTimeout).
 	OpenTimeout time.Duration
 
 	// FastMode enables optimized connection for rapid development iteration.
@@ -169,11 +179,15 @@ func DefaultOptions() *FlasherOptions {
 		ChipType:        ChipAuto,
 		ResetMode:       ResetAuto, // Try USB-JTAG, classic, and no-reset strategies
 		ConnectAttempts: 9,         // More attempts for USB-JTAG reset (every 3rd attempt)
-		OpenTimeout:     30 * time.Second,
-		FastMode:        true,
-		Compress:        true,
-		Erase:           false,
-		SkipUnchanged:   false,
+		// OpenTimeout bounds a single serial-open attempt. A wedged device node
+		// (seen on macOS with USB-Serial-JTAG) blocks Open indefinitely, so the
+		// cap must stay well under the 20 s hang budget for a whole operation:
+		// open fails in 10 s, leaving room for the connect phase.
+		OpenTimeout:   10 * time.Second,
+		FastMode:      true,
+		Compress:      true,
+		Erase:         false,
+		SkipUnchanged: false,
 	}
 }
 
@@ -239,6 +253,11 @@ type Flasher struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	closed      bool
+	// connectDeadline is the wall-clock end of the connect phase (see
+	// connectTimeout). Zero means "no deadline" (outside connect()). It caps
+	// every sync command's read loop via conn.setDeadline so a silent chip
+	// fails within the budget instead of burning p4CommandDeadline per attempt.
+	connectDeadline time.Time
 	// LastConnectAttempt records the 0-based connect() attempt index on which
 	// the bootloader sync finally succeeded. It is a measurement hook: 0 means
 	// the FIRST reset strategy caught the download window, >0 means a retry was
@@ -266,8 +285,12 @@ func openPortBounded(ctx context.Context, portName string, mode *serial.Mode, ti
 		err  error
 	}
 	ch := make(chan openResult, 1)
+	// Snapshot the opener before spawning: an abandoned goroutine (timeout
+	// path) must not read the openPortFn global after a test's cleanup has
+	// restored it — that is a data race under -race.
+	open := openPortFn
 	go func() {
-		p, err := openPortFn(portName, mode)
+		p, err := open(portName, mode)
 		ch <- openResult{port: p, err: err}
 	}()
 
@@ -517,6 +540,12 @@ func (f *Flasher) reopenPort() error {
 			// reopenPort rebuilds the conn, so re-apply the per-chip follow-up
 			// chosen from the forced chip type.
 			f.conn.setCommandPost(commandPostFor(f.opts.ChipType))
+			// ...and the connect-phase hang budget, if we are still connecting.
+			if !f.connectDeadline.IsZero() {
+				if rc, ok := f.conn.(*conn); ok {
+					rc.setDeadline(f.connectDeadline)
+				}
+			}
 			return nil
 		}
 		lastErr = err
@@ -629,6 +658,16 @@ func isNativeUSBJTAG(chip ChipType) bool {
 func (f *Flasher) connect() error {
 	f.logf("Connecting to %s...", f.portStr)
 
+	// Overall hang budget for the connect phase. Every sync read loop and every
+	// reset attempt is capped by this deadline so a board that never enters
+	// download mode fails in connectTimeout with a clear error instead of
+	// looping through all ConnectAttempts for minutes.
+	f.connectDeadline = time.Now().Add(connectTimeout)
+	defer func() { f.connectDeadline = time.Time{} }()
+	if rc, ok := f.conn.(*conn); ok {
+		rc.setDeadline(f.connectDeadline)
+	}
+
 	attempts := f.opts.ConnectAttempts
 	if attempts <= 0 {
 		if f.opts.FastMode {
@@ -644,6 +683,12 @@ func (f *Flasher) connect() error {
 		case <-f.ctx.Done():
 			return fmt.Errorf("connection cancelled: %w", f.ctx.Err())
 		default:
+		}
+
+		// Hang budget exhausted: the chip never answered sync. Fail with a
+		// clear, actionable error instead of starting another reset cycle.
+		if !time.Now().Before(f.connectDeadline) {
+			return &ConnectTimeoutError{Port: f.portStr, Timeout: connectTimeout, Attempts: attempt}
 		}
 
 		if attempt > 0 {
@@ -784,6 +829,20 @@ func (f *Flasher) finishConnect() error {
 		if !ok {
 			return fmt.Errorf("unsupported chip type: %s", f.opts.ChipType)
 		}
+		// Verify the forced chip against the identity the port actually
+		// answers with. With several boards attached, auto port selection can
+		// pick the wrong board; flashing S3 images into a C3 then fails deep
+		// in stub load with an opaque timeout. A mismatch here is turned into
+		// an actionable error instead. When the chip cannot be identified
+		// (no security info, no readable magic value) verification is skipped
+		// rather than guessed at.
+		if actual, ok := f.detectChipIdentity(); ok && actual != def {
+			return &ChipMismatchError{
+				ForcedName: def.Name,
+				ActualName: actual.Name,
+				Port:       f.portStr,
+			}
+		}
 		f.chip = def
 	}
 
@@ -869,6 +928,11 @@ func (f *Flasher) syncToBootloader() (bool, error) {
 		default:
 		}
 
+		// Hang budget exhausted: stop syncing and let connect() report it.
+		if !f.connectDeadline.IsZero() && !time.Now().Before(f.connectDeadline) {
+			return false, nil
+		}
+
 		_, syncErr := f.conn.sync()
 		if syncErr == nil {
 			return true, nil
@@ -887,6 +951,11 @@ func (f *Flasher) syncToBootloader() (bool, error) {
 
 	// Sync failed — try reopening port (USB CDC may have re-enumerated
 	// after reset, causing the old port handle to be stale).
+	// If the connect hang budget is already exhausted, do not spend up to
+	// 3 s more on a reopen — let connect() report the timeout instead.
+	if !f.connectDeadline.IsZero() && !time.Now().Before(f.connectDeadline) {
+		return false, nil
+	}
 	// In fast mode, skip reopen to save time - just try next attempt
 	if f.opts.FastMode {
 		f.logf("Fast mode: skipping port reopen, trying next reset attempt")
@@ -957,6 +1026,30 @@ func readBootLog(port serial.Port, timeout time.Duration) string {
 }
 
 // detectChip identifies the connected ESP chip.
+// detectChipIdentity reads the chip's actual identity from the port, without
+// trusting any forced ChipType. It returns ok=false when the chip cannot be
+// identified (GET_SECURITY_INFO unavailable and no readable magic value) —
+// callers must then skip verification rather than guess.
+func (f *Flasher) detectChipIdentity() (*chipDef, bool) {
+	if si, err := f.readSecurityInfo(); err == nil && si != nil && si.ChipID != nil {
+		for _, def := range chipDefs {
+			if def.UsesMagicValue {
+				continue
+			}
+			if *si.ChipID == uint32(def.ImageChipID) {
+				return def, true
+			}
+		}
+		return nil, false // chip ID not in the registry
+	}
+	if magic, err := f.conn.readReg(chipDetectMagicRegAddr); err == nil {
+		if def := detectChipByMagic(magic); def != nil {
+			return def, true
+		}
+	}
+	return nil, false
+}
+
 func (f *Flasher) detectChip() (*chipDef, error) {
 	si, err := f.readSecurityInfo()
 	if err != nil {

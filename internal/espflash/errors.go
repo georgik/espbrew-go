@@ -1,6 +1,9 @@
 package espflash
 
-import "fmt"
+import (
+	"fmt"
+	"time"
+)
 
 // Error types for ESP flash operations.
 
@@ -49,6 +52,42 @@ type SyncError struct {
 
 func (e *SyncError) Error() string {
 	return fmt.Sprintf("failed to sync with ESP bootloader after %d attempts", e.Attempts)
+}
+
+// ConnectTimeoutError is returned when the connect phase (reset + sync)
+// exhausts its wall-clock budget without the chip answering sync. It means
+// the board is not reaching the ROM bootloader at all — a cable/power problem,
+// a chip stuck in an app that ignores the reset, or a wedged USB port — not a
+// slow operation.
+type ConnectTimeoutError struct {
+	Port     string
+	Timeout  time.Duration
+	Attempts int
+}
+
+func (e *ConnectTimeoutError) Error() string {
+	return fmt.Sprintf(
+		"could not connect to %s within %s (%d attempt(s)): the chip never responded to sync. "+
+			"It probably did not enter download mode — check the USB cable, or physically reconnect "+
+			"the board (a wedged USB-Serial-JTAG port needs a reconnect, not more retries)",
+		e.Port, e.Timeout, e.Attempts)
+}
+
+// ChipMismatchError is returned when the chip answering a port is not the
+// chip the caller forced. The typical cause: several boards are attached,
+// auto port selection picked the first ESP device, and that port belongs to
+// a different board than the project targets.
+type ChipMismatchError struct {
+	ForcedName string
+	ActualName string
+	Port       string
+}
+
+func (e *ChipMismatchError) Error() string {
+	return fmt.Sprintf(
+		"chip mismatch: %s was requested but %s answered on %s. With several boards attached, "+
+			"the auto-picked port can belong to a different board — pass --port for the right board",
+		e.ForcedName, e.ActualName, e.Port)
 }
 
 // ChipDetectError is returned when chip auto-detection fails.

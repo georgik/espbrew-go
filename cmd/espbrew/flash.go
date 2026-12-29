@@ -458,7 +458,18 @@ func detectAndPopulate(args []string) {
 	if flashOpts.chip == "auto" {
 		if chip := detectChipFromProject(cwd, projType); chip != 0 {
 			detectedChip = chip
-			log.Info().Str("chip", chip.String()).Msg("Auto-detected chip from project")
+		} else if projType == project.ProjectTypeESPIDF {
+			// ESP-IDF projects declare their target in sdkconfig. Without it
+			// ChipType stays ChipAuto and the espflash layer picks the
+			// UART-bridge reset strategy, which cannot reliably latch a native
+			// USB-JTAG board (ESP32-C3/S3/...) into download mode — the chip
+			// then never answers sync and the flash stalls.
+			if chip := detectChipFromIDFProject(cwd); chip != 0 {
+				detectedChip = chip
+			}
+		}
+		if detectedChip != 0 {
+			log.Info().Str("chip", detectedChip.String()).Msg("Auto-detected chip from project")
 		}
 	}
 
@@ -519,6 +530,31 @@ func detectAndPopulate(args []string) {
 // Cargo.toml (e.g. "esp32c3"); that is the authoritative signal and avoids
 // flashing a C3 binary as an S3 (or vice-versa). It returns 0 when the chip
 // cannot be determined, letting the flasher fall back to its default.
+// detectChipFromIDFProject reads CONFIG_IDF_TARGET from an ESP-IDF project's
+// sdkconfig (falling back to sdkconfig.defaults) and maps it to a chips.Chip.
+// sdkconfig lines look like CONFIG_IDF_TARGET="esp32c3"; the value is quoted
+// and may use the lowercase IDF target name, which chips.ParseChip accepts.
+// Returns 0 when no usable target is found.
+func detectChipFromIDFProject(cwd string) chips.Chip {
+	for _, name := range []string{"sdkconfig", "sdkconfig.defaults"} {
+		data, err := os.ReadFile(filepath.Join(cwd, name))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "CONFIG_IDF_TARGET=") {
+				continue
+			}
+			target := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "CONFIG_IDF_TARGET=")), "\"")
+			if chip, ok := chips.ParseChip(target); ok {
+				return chip
+			}
+		}
+	}
+	return 0
+}
+
 func detectChipFromProject(cwd string, projType project.ProjectType) chips.Chip {
 	if projType != project.ProjectTypeRustESP {
 		return 0
@@ -1172,7 +1208,11 @@ func runFlashLocal(args []string) error {
 	}
 
 	if flashOpts.port == "" {
-		port, err := findESPDeviceOrExplain()
+		// Chip-aware selection: with several boards attached, pick the port
+		// whose chip matches the project (probed), not just the first ESP
+		// device. resolveFlashChip() covers both --chip and project
+		// auto-detection; 0 (unknown) keeps the old first-device behaviour.
+		port, err := findESPDeviceForChip(resolveFlashChip())
 		if err != nil {
 			return err
 		}
@@ -1219,6 +1259,22 @@ type imageToFlash struct {
 func runMultiImage(opts *flashlib.FlasherOptions) error {
 	var images []imageToFlash
 
+	// Authoritative path: when the project's build/flash_args was detected,
+	// it IS the flash plan — every image at its real partition offset, in the
+	// build's own order (mirrors buildMultiImageImages on the remote path).
+	// The preset-offset fallback below mis-flashes projects whose app image is
+	// not what auto-population guessed: ESP-IDF's GetArtifacts falls back to
+	// the largest .bin in build/ for the app slot, which is often
+	// merged-binary.bin — writing a merged image at the app offset shifts
+	// every byte and the board never boots the app.
+	if len(detectedFlashFiles) > 0 {
+		for _, f := range detectedFlashFiles {
+			images = append(images, imageToFlash{name: f.Name, path: f.Path, offset: int(f.Offset)})
+		}
+		log.Info().Int("images", len(images)).Msg("Multi-image flash mode (flash_args plan)")
+		return flashImagesLocally(opts, images)
+	}
+
 	// Collect images to flash
 	if flashOpts.bootloader != "" {
 		// Default to 0x0 (ESP32-S3 and most newer chips). The chip's real boot
@@ -1251,6 +1307,13 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 
 	log.Info().Int("images", len(images)).Msg("Multi-image flash mode")
 
+	return flashImagesLocally(opts, images)
+}
+
+// flashImagesLocally resolves, flashes and (optionally) monitors a list of
+// images at their chosen offsets. Shared by runMultiImage's flash_args plan
+// and its preset-offset fallback.
+func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) error {
 	// Resolve each image: convert ELF files to compact flash images so we flash
 	// only the flashable bytes instead of the whole ELF. The raw ELF is
 	// dominated by debug info and symbol tables (and its segments live at

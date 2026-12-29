@@ -28,7 +28,7 @@ func TestOpenPortBoundedTimesOut(t *testing.T) {
 	})
 
 	start := time.Now()
-	_, err := openPortBounded(context.Background(), "/dev/cu.usbmodem1101", &serial.Mode{BaudRate: 115200}, 100*time.Millisecond)
+	_, err := openPortBounded(context.Background(), "/dev/ttyespbrew-test-absent", &serial.Mode{BaudRate: 115200}, 100*time.Millisecond)
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -56,7 +56,7 @@ func TestOpenPortBoundedContextCancel(t *testing.T) {
 		cancel()
 	}()
 
-	_, err := openPortBounded(ctx, "/dev/cu.usbmodem1101", &serial.Mode{BaudRate: 115200}, 0)
+	_, err := openPortBounded(ctx, "/dev/ttyespbrew-test-absent", &serial.Mode{BaudRate: 115200}, 0)
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
@@ -69,7 +69,7 @@ func TestOpenPortBoundedSuccess(t *testing.T) {
 		return want, nil
 	})
 
-	got, err := openPortBounded(context.Background(), "/dev/ttyUSB0", &serial.Mode{BaudRate: 115200}, time.Second)
+	got, err := openPortBounded(context.Background(), "/dev/ttyespbrew-test-absent", &serial.Mode{BaudRate: 115200}, time.Second)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestOpenPortWithRetriesAppliesTimeout(t *testing.T) {
 	})
 
 	start := time.Now()
-	_, err := openPortWithRetries(context.Background(), "/dev/cu.usbmodem1101", &serial.Mode{BaudRate: 115200}, 100*time.Millisecond)
+	_, err := openPortWithRetries(context.Background(), "/dev/ttyespbrew-test-absent", &serial.Mode{BaudRate: 115200}, 100*time.Millisecond)
 	if err == nil {
 		t.Fatal("expected a timeout error, got nil")
 	}
@@ -115,7 +115,7 @@ func TestOpenPortWithRetriesBusyThenSuccess(t *testing.T) {
 		return &mockPort{}, nil
 	})
 
-	_, err := openPortWithRetries(context.Background(), "/dev/ttyUSB0", &serial.Mode{BaudRate: 115200}, time.Second)
+	_, err := openPortWithRetries(context.Background(), "/dev/ttyespbrew-test-absent", &serial.Mode{BaudRate: 115200}, time.Second)
 	if err != nil {
 		t.Fatalf("expected success after retries, got %v", err)
 	}

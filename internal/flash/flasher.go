@@ -65,15 +65,24 @@ func emitPhase(ch chan string, phase string) {
 
 func NewFlasher(opts *FlasherOptions) *Flasher {
 	if opts == nil {
-		opts = &FlasherOptions{
-			BaudRate:      115200,
-			FlashBaudRate: 460800,
-			Compress:      true,
-			Erase:         false,
-			FastMode:      true,
-			SkipUnchanged: false,
-			ResetMode:     espflash.ResetAuto,
-		}
+		// Historical nil-means-full-defaults behaviour: compression on.
+		opts = &FlasherOptions{Compress: true}
+	}
+	// Zero-value trap: callers that build FlasherOptions with only the fields
+	// they care about used to silently get ResetMode == ResetDefault (the iota
+	// zero), which drives the DTR/RTS bridge reset for every board — including
+	// native USB-JTAG chips (ESP32-C3/S3/...) that never answer sync under it
+	// (see wiki/espbrew-local-flash-hang.md). Fill unset fields with the
+	// library defaults instead. Compress/FastMode/Erase/SkipUnchanged keep
+	// their zero values because false is a meaningful explicit choice there.
+	if opts.BaudRate == 0 {
+		opts.BaudRate = 115200
+	}
+	if opts.FlashBaudRate == 0 {
+		opts.FlashBaudRate = 460800
+	}
+	if opts.ResetMode == espflash.ResetDefault {
+		opts.ResetMode = espflash.ResetAuto
 	}
 	return &Flasher{opts: opts}
 }
@@ -286,6 +295,14 @@ func (f *Flasher) Flash(ctx context.Context, req *FlashRequest) *FlashResult {
 	// USB-JTAG): force the DTR/RTS bootloader reset and skip the dead
 	// USB-JTAG path. Detected from the board's USB vendor id.
 	espOpts.ResetBridge = detectBridgeBoard(port)
+	// Forward the caller-selected reset strategy and the resolved chip, same
+	// as the ELF branch above. Without ChipType the espflash layer keeps
+	// ChipAuto and picks the UART-bridge reset for every board, which cannot
+	// reliably latch a native USB-JTAG chip (ESP32-C3/S3/...) into download
+	// mode — the chip then never answers sync (see
+	// wiki/espbrew-local-flash-hang.md).
+	espOpts.ResetMode = f.opts.ResetMode
+	espOpts.ChipType = espflashChipType(req.Chip)
 
 	emitPhase(req.Phase, PhaseConnecting)
 

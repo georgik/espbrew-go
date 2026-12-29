@@ -183,6 +183,27 @@ Fallback devices are persisted across restarts, allowing:
 WARN Device probe failed, created fallback ID for manual configuration path=/dev/ttyUSB0 fallback_id=unprobed-10c4:ea60
 ```
 
+## Local Flash Hangs and Timeouts
+
+Local flashing (`espbrew flash` without `--cluster`) fails fast instead of
+hanging:
+
+- **Serial port open** is capped at 10 s. A wedged device node — seen on macOS
+  with USB-Serial-JTAG after a re-enumeration — surfaces as
+  `opening <port> timed out after 10s`. Reconnect the board and retry.
+- **The connect phase** (reset + sync) has an overall 20 s budget. A board that
+  never enters download mode fails with
+  `could not connect to <port> within 20s ... check the USB cable, or physically
+  reconnect the board` — more retries will not help.
+- **Chip mismatch**: when the project's chip (from `sdkconfig`/`Cargo.toml`, or
+  `--chip`) differs from the chip the port answers with, the flash aborts
+  immediately with `chip mismatch: ESP32-S3 was requested but ESP32-C3 answered
+  on <port>`. With several boards attached, espbrew probes each ESP port and
+  picks the one matching the project chip; on a mismatch, pass `--port` for the
+  right board.
+- **Interrupts**: the first SIGINT/SIGTERM cancels the flash and releases the
+  serial port; a second signal force-exits.
+
 ## Orphaned Device Recovery
 
 Devices marked as `busy` without an active job are automatically recovered.

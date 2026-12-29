@@ -159,6 +159,17 @@ type conn struct {
 	post                   commandPost
 	supportsEncryptedFlash bool
 	ctx                    context.Context
+	// deadline is an optional wall-clock cap stricter than p4CommandDeadline,
+	// used during the connect phase (see Flasher.connectTimeout). Zero means
+	// "no extra cap". It is set from connect() and re-applied by reopenPort().
+	deadline time.Time
+}
+
+// setDeadline caps subsequent command() read loops at t. A zero t removes the
+// cap. It exists so the connect phase can enforce its overall hang budget
+// even when a single command would otherwise wait the full p4CommandDeadline.
+func (c *conn) setDeadline(t time.Time) {
+	c.deadline = t
 }
 
 // isStub returns whether the stub loader is running.
@@ -289,8 +300,15 @@ func (c *conn) command(opcode byte, data []byte, chk uint32, timeout time.Durati
 
 	// Read loop guarded by a wall-clock deadline. Drain stale frames (poke
 	// replies / priming-sync leftovers) until we find the matching opcode or
-	// run out of time / tolerance.
+	// run out of time / tolerance. During the connect phase the stricter
+	// conn.deadline (the connect hang budget) caps this loop as well.
 	deadline := time.Now().Add(p4CommandDeadline)
+	if !c.deadline.IsZero() && c.deadline.Before(deadline) {
+		deadline = c.deadline
+	}
+	if !time.Now().Before(deadline) {
+		return nil, fmt.Errorf("command 0x%02X: deadline exceeded before read", opcode)
+	}
 	stale := 0
 	for time.Now().Before(deadline) {
 		// Check for context cancellation between retries

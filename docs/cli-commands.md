@@ -73,7 +73,10 @@ See [Device Configuration](#device-configuration) below for the `espbrew.toml` f
 # Run it inside the project directory and pass no arguments at all. espbrew
 # recognises the project type (ESP-IDF, TinyGo, Rust no_std), locates the
 # build directory, reads flash_args, and fills in the bootloader, partition
-# table, and app images with their offsets. The chip is detected too.
+# table, and app images with their offsets. The chip is detected too, and with
+# several boards attached espbrew probes each ESP port and picks the one whose
+# chip matches the project; a forced chip that meets a different board aborts
+# with a "chip mismatch" error instead of flashing the wrong board.
 cd esp-idf-project
 idf.py build
 ./espbrew flash                # Local mode: flash a board on THIS machine
