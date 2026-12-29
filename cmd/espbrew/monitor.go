@@ -13,7 +13,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/georgik/espbrew-go/internal/cluster"
-	"github.com/georgik/espbrew-go/internal/device"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
@@ -283,12 +282,11 @@ func runMonitorRemoteStream(monitorClient *cluster.MonitorClient) error {
 func runMonitorLocal() error {
 	port := monitorOpts.port
 	if port == "" {
-		scanner := device.NewScanner()
-		espPorts, err := scanner.ScanESP()
-		if err != nil || len(espPorts) == 0 {
-			return fmt.Errorf("--port required or no ESP devices found")
+		detected, err := findESPDeviceOrExplain()
+		if err != nil {
+			return err
 		}
-		port = espPorts[0].Path
+		port = detected
 		fmt.Printf("Auto-detected ESP device: %s\n", port)
 	}
 

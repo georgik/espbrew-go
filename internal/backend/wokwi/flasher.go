@@ -23,6 +23,13 @@ const (
 type Flasher struct {
 	config      *protocol.WokwiConfig
 	firmwareDir string
+	// storedPaths records the actual storage path Flash used for each source
+	// file. The stored filename carries a second-granularity timestamp, so a
+	// caller that recomputes it later (e.g. to verify the copy landed) can
+	// straddle a second boundary and compute a name that was never written.
+	// GetFirmwarePath returns the recorded path when the source was already
+	// flashed, making the answer stable.
+	storedPaths map[string]string
 }
 
 // NewFlasher creates a new Wokwi flasher from device info
@@ -68,6 +75,13 @@ func (f *Flasher) Flash(ctx context.Context, firmwarePath string, progress chan<
 		return fmt.Errorf("failed to copy firmware: %w", err)
 	}
 
+	// Record the actual stored path so GetFirmwarePath stays stable even if
+	// the timestamp has ticked over since the copy.
+	if f.storedPaths == nil {
+		f.storedPaths = make(map[string]string)
+	}
+	f.storedPaths[firmwarePath] = deviceFirmwarePath
+
 	log.Info().
 		Str("stored_at", deviceFirmwarePath).
 		Msg("Firmware stored for Wokwi simulator")
@@ -89,8 +103,14 @@ func (f *Flasher) ReadFlash(ctx context.Context, address, size uint32) ([]byte, 
 	return nil, fmt.Errorf("read flash not supported for Wokwi simulator")
 }
 
-// GetFirmwarePath returns the path where firmware is stored for a given source file
+// GetFirmwarePath returns the path where firmware is stored for a given source
+// file. When Flash already stored that source, the recorded path is returned
+// (the timestamp in the filename must not be recomputed after the fact — see
+// Flasher.storedPaths). Otherwise a fresh path is computed.
 func (f *Flasher) GetFirmwarePath(sourcePath string) string {
+	if p, ok := f.storedPaths[sourcePath]; ok {
+		return p
+	}
 	return f.getFirmwarePath(sourcePath)
 }
 

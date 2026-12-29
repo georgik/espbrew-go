@@ -3,7 +3,9 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,7 +15,6 @@ import (
 	"github.com/georgik/espbrew-go/internal/chips"
 	"github.com/georgik/espbrew-go/internal/cluster"
 	"github.com/georgik/espbrew-go/internal/config"
-	"github.com/georgik/espbrew-go/internal/device"
 	flashlib "github.com/georgik/espbrew-go/internal/flash"
 	"github.com/georgik/espbrew-go/internal/inventory"
 	"github.com/georgik/espbrew-go/internal/project"
@@ -62,6 +63,11 @@ var flashOpts struct {
 	buildDir string
 	// Project detection
 	noDetect bool
+	// dryRun resolves the flash plan (project detection included) and prints
+	// it without touching any device.
+	dryRun bool
+	// local forces local flashing, overriding --cluster / ESPBREW_CLUSTER.
+	local bool
 	// Device filtering
 	filterBoardModel string   // Filter by board model (e.g., "ESP32-S3-BOX")
 	filterTags       []string // Filter by tags (all must match)
@@ -78,7 +84,9 @@ var flashOpts struct {
 }
 
 func init() {
-	flashCmd.Flags().StringVar(&flashOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote flashing")
+	flashCmd.Flags().StringVar(&flashOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote flashing (empty = local; default from ESPBREW_CLUSTER env)")
+	flashCmd.Flags().BoolVar(&flashOpts.local, "local", false, "Force local flashing, ignoring --cluster and ESPBREW_CLUSTER")
+	flashCmd.Flags().BoolVar(&flashOpts.dryRun, "dry-run", false, "Resolve and print the flash plan (project detection included) without flashing anything")
 	flashCmd.Flags().StringVar(&flashOpts.configPath, "config", "", "espbrew.toml path; when set, flash the network devices (http(s) endpoint) matching --filter-*, instead of a local device")
 	flashCmd.Flags().StringVar(&flashOpts.deviceID, "device", "", "Device selection by ID, alias, or MAC (from inventory)")
 	flashCmd.Flags().StringVarP(&flashOpts.port, "port", "p", "", "Serial port (auto-detect if empty)")
@@ -167,6 +175,24 @@ var detectedRustPartAndApp bool
 var detectedDiagram string
 
 func runFlash(cmd *cobra.Command, args []string) error {
+	// --local forces the local path even when ESPBREW_CLUSTER is exported:
+	// the env var is folded into the --cluster default at command-construction
+	// time, so without this the only escape hatch was the (undocumented)
+	// `--cluster ""`.
+	if flashOpts.local {
+		flashOpts.clusterURL = ""
+	}
+
+	// Announce which mode the command will run in, and where the cluster URL
+	// came from, so a bare `espbrew flash` on a machine with ESPBREW_CLUSTER
+	// exported does not silently route through a cluster.
+	announceFlashMode(cmd)
+
+	// Dry-run: resolve the flash plan and print it, touching no device.
+	if flashOpts.dryRun {
+		return runFlashDryRun(args)
+	}
+
 	// Client mode (flash network devices from espbrew.toml) is checked before
 	// --cluster: --cluster may already be populated from the ESPBREW_CLUSTER
 	// environment variable, and an explicit --config must take precedence so a
@@ -175,9 +201,125 @@ func runFlash(cmd *cobra.Command, args []string) error {
 		return runFlashFromConfig(args)
 	}
 	if flashOpts.clusterURL != "" {
-		return runFlashRemote(args)
+		if err := runFlashRemote(args); err != nil {
+			return explainClusterError(flashOpts.clusterURL, err)
+		}
+		return nil
 	}
 	return runFlashLocal(args)
+}
+
+// announceFlashMode logs the mode a flash command will run in. Naming the
+// *source* of a non-empty cluster URL ("--cluster" vs "ESPBREW_CLUSTER env")
+// tells the user which knob to turn.
+func announceFlashMode(cmd *cobra.Command) {
+	switch {
+	case flashOpts.configPath != "":
+		log.Info().
+			Str("mode", "config").
+			Str("config", config.ResolveConfigPath(flashOpts.configPath)).
+			Msg("Flash mode: network devices from espbrew.toml")
+	case flashOpts.local:
+		log.Info().Msg("Flash mode: local (--local; ESPBREW_CLUSTER ignored)")
+	case flashOpts.clusterURL != "":
+		source := "ESPBREW_CLUSTER env"
+		if cmd != nil && cmd.Flags().Changed("cluster") {
+			source = "--cluster flag"
+		}
+		log.Info().
+			Str("mode", "cluster").
+			Str("url", flashOpts.clusterURL).
+			Str("source", source).
+			Msg("Flash mode: cluster")
+	default:
+		log.Info().Msg("Flash mode: local (no --cluster, ESPBREW_CLUSTER unset)")
+	}
+}
+
+// explainClusterError decorates a failed remote-flash attempt with the reason
+// and the way out, when the failure looks like an unreachable cluster. A bare
+// "max retries exceeded: ... context deadline exceeded" reads as "espbrew is
+// broken"; the user needs to know a cluster was targeted, that the URL may
+// come from ESPBREW_CLUSTER, and how to flash locally instead.
+func explainClusterError(clusterURL string, err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	var retryErr *cluster.RetryableError
+	if !errors.As(err, &urlErr) && !errors.As(err, &retryErr) {
+		// Not a connectivity failure (e.g. a flash error reported by the
+		// cluster): leave it untouched.
+		return err
+	}
+	hint := fmt.Errorf("cluster %s is not reachable (%w)\n"+
+		"  - to flash a board on this machine instead: espbrew flash --local (or --cluster \"\")\n"+
+		"  - if the URL came from ESPBREW_CLUSTER, unset it or point it at a running node",
+		clusterURL, err)
+	return hint
+}
+
+// runFlashDryRun resolves the flash plan (running project autodetection) and
+// prints it without writing to any device. This is the debugging aid for
+// "why did it flash the wrong image": it shows exactly what detection decided.
+func runFlashDryRun(args []string) error {
+	detectAndPopulate(args)
+
+	fmt.Printf("Target:    %s\n", dryRunTarget())
+	if flashOpts.chip != "auto" {
+		fmt.Printf("Chip:      %s (from --chip)\n", flashOpts.chip)
+	} else if detectedChip != 0 {
+		fmt.Printf("Chip:      %s (auto-detected from project)\n", detectedChip.String())
+	} else {
+		fmt.Printf("Chip:      auto (resolved at flash time)\n")
+	}
+
+	fmt.Println("Plan:")
+	printed := false
+	if len(detectedFlashFiles) > 0 {
+		for _, f := range detectedFlashFiles {
+			fmt.Printf("  0x%05x  %s\n", f.Offset, f.Path)
+			printed = true
+		}
+	} else {
+		if flashOpts.bootloader != "" {
+			fmt.Printf("  (preset)  %s\n", flashOpts.bootloader)
+			printed = true
+		}
+		if flashOpts.partitions != "" {
+			fmt.Printf("  (preset)  %s\n", flashOpts.partitions)
+			printed = true
+		}
+		if flashOpts.app != "" {
+			fmt.Printf("  (preset)  %s\n", flashOpts.app)
+			printed = true
+		}
+		for _, a := range args {
+			fmt.Printf("  (preset)  %s\n", a)
+			printed = true
+		}
+	}
+	if !printed {
+		fmt.Println("  (nothing resolved — no project detected, no build directory, and no firmware given)")
+	}
+	if detectedRustPartAndApp {
+		fmt.Println("Note:      Rust no_std project — partition table + app only, existing bootloader kept")
+	}
+	return nil
+}
+
+// dryRunTarget describes where a flash would go, for --dry-run output.
+func dryRunTarget() string {
+	switch {
+	case flashOpts.configPath != "":
+		return fmt.Sprintf("network devices from %s", config.ResolveConfigPath(flashOpts.configPath))
+	case flashOpts.local:
+		return "local (--local)"
+	case flashOpts.clusterURL != "":
+		return fmt.Sprintf("cluster %s", flashOpts.clusterURL)
+	default:
+		return "local (no board attached)"
+	}
 }
 
 // runFlashFromConfig is the client mode: it reads espbrew.toml, selects the
@@ -1005,12 +1147,11 @@ func runFlashLocal(args []string) error {
 	}
 
 	if flashOpts.port == "" {
-		scanner := device.NewScanner()
-		espPorts, err := scanner.ScanESP()
-		if err != nil || len(espPorts) == 0 {
-			return fmt.Errorf("--port required or no ESP devices found")
+		port, err := findESPDeviceOrExplain()
+		if err != nil {
+			return err
 		}
-		flashOpts.port = espPorts[0].Path
+		flashOpts.port = port
 		log.Info().Str("auto_port", flashOpts.port).Msg("Auto-detected ESP device")
 	}
 

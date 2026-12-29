@@ -204,7 +204,7 @@ func (l *LeaderNode) Start(ctx context.Context) error {
 				Msg("Configured device from espbrew.toml")
 		}
 	} else {
-		log.Warn().Msg("No devices configured in espbrew.toml - only auto-detected/unknown ports will appear")
+		log.Warn().Msg("No devices configured in espbrew.toml - only auto-detected/unknown ports will appear. If you expected devices here, check that the section is spelled [[devices]] (not [[device]]) — see espbrew-example.toml for the full schema")
 	}
 
 	// Set up the power-managed device sleep manager. Boards registered with a

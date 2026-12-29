@@ -69,11 +69,24 @@ See [Device Configuration](#device-configuration) below for the `espbrew.toml` f
 # ESP-IDF integration (reads flash_args)
 ./espbrew flash --build-dir build/
 
-# Project detection (auto-detects ESP-IDF projects)
+# Project detection — the usual way to flash a project you are standing in.
+# Run it inside the project directory and pass no arguments at all. espbrew
+# recognises the project type (ESP-IDF, TinyGo, Rust no_std), locates the
+# build directory, reads flash_args, and fills in the bootloader, partition
+# table, and app images with their offsets. The chip is detected too.
 cd esp-idf-project
 idf.py build
-./espbrew --cluster http://leader:8080 flash    # Auto-populates bootloader, partitions, app
-./espbrew --cluster http://leader:8080 flash --no-detect  # Disable auto-detection
+./espbrew flash                # Local mode: flash a board on THIS machine
+./espbrew --cluster http://leader:8080 flash    # Same detection, flashed by a cluster node
+./espbrew flash --no-detect    # Disable auto-detection
+
+# Local vs cluster is decided by --cluster (or ESPBREW_CLUSTER). With neither
+# set, espbrew flashes a board attached to this machine. Set ESPBREW_CLUSTER
+# once and every bare `espbrew flash` routes through that node instead.
+./espbrew flash                # local: no --cluster, no ESPBREW_CLUSTER
+ESPBREW_CLUSTER=http://leader:8080 ./espbrew flash   # routed through the node
+./espbrew flash --local        # force local, ignoring ESPBREW_CLUSTER (--cluster "" works too)
+./espbrew flash --dry-run      # resolve and print the flash plan; write nothing
 
 # Device selection by identity (shared with `monitor`); no --port needed
 ./espbrew --cluster http://leader:8080 flash --filter-alias esp32-c3-lcdkit
@@ -450,7 +463,7 @@ This behavior ensures stable device identity across reconnections, useful for:
 
 Device identity is driven by an `espbrew.toml` file rather than automatic probing. The leader loads the mapping on startup, stamps each configured device onto cluster state when its port is present, and writes new mappings there on `device add`/`device discover --save`. This keeps identity explicit and reviewable, instead of relying solely on the embedded database.
 
-The file is auto-detected in the leader's working directory as `espbrew.toml`, or set explicitly with `--config <path>`.
+The file is auto-detected in the leader's working directory as `espbrew.toml`, or set explicitly with `--config <path>`. A fully commented example of every supported field — `by-id` port paths, power-managed devices, camera bounding boxes, network endpoints — lives in [espbrew-example.toml](../espbrew-example.toml) at the repository root.
 
 ```toml
 [[devices]]

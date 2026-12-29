@@ -10,6 +10,12 @@ import (
 )
 
 func TestNewMonitor(t *testing.T) {
+	// NewMonitor falls back to the WOKWI_CLI_TOKEN env var and returns
+	// *APIMonitor whenever a token is available. Without this the test is
+	// environment-dependent: it passes with the token unset and fails with
+	// "Expected Wokwi Monitor, got different type" when one is exported.
+	t.Setenv("WOKWI_CLI_TOKEN", "")
+
 	device := &protocol.DeviceInfo{
 		DeviceID: "test-wokwi",
 		Backend:  protocol.BackendWokwi,

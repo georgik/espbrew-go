@@ -146,8 +146,11 @@ func (s *Server) setupRoutes(store *persistence.Store) {
 	// WebSocket - override the API placeholder
 	s.router.HandleFunc("/api/v1/ws", s.handleWebSocket)
 
-	// Health check
+	// Health check. /api/health is an alias: every other read endpoint lives
+	// under /api/v1/, so /api/health is the natural guess and a 404 there
+	// reads as "the node is broken".
 	s.router.HandleFunc("/health", s.handleHealth).Methods("GET")
+	s.router.HandleFunc("/api/health", s.handleHealth).Methods("GET")
 
 	// Prometheus metrics
 	s.router.HandleFunc("/metrics", s.handleMetrics).Methods("GET")

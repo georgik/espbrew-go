@@ -16,6 +16,9 @@ Currently no authentication. Use firewall/network isolation for security.
 GET /health
 ```
 
+`/api/health` is served as an alias (same response), since all other read
+endpoints live under `/api/v1/`.
+
 Response:
 ```json
 {

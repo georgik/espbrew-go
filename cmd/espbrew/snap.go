@@ -12,7 +12,6 @@ import (
 
 	"github.com/georgik/espbrew-go/internal/cluster"
 	"github.com/georgik/espbrew-go/internal/config"
-	"github.com/georgik/espbrew-go/internal/device"
 	"github.com/georgik/espbrew-go/internal/inventory"
 	"github.com/georgik/espbrew-go/internal/project"
 	"github.com/georgik/espbrew-go/internal/snap"
@@ -179,12 +178,11 @@ func runLocalSnap() error {
 	}
 
 	if snapOpts.port == "" {
-		scanner := device.NewScanner()
-		espPorts, err := scanner.ScanESP()
-		if err != nil || len(espPorts) == 0 {
-			return fmt.Errorf("--port required or no ESP devices found")
+		port, err := findESPDeviceOrExplain()
+		if err != nil {
+			return err
 		}
-		snapOpts.port = espPorts[0].Path
+		snapOpts.port = port
 		log.Info().Str("auto_port", snapOpts.port).Msg("Auto-detected ESP device")
 	}
 
