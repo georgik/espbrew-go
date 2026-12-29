@@ -42,7 +42,7 @@ Camera discovery uses pion/mediadevices library with native platform backends:
 
 ### ESP32-S3-EYE as USB Camera
 
-The ESP32-S3-EYE development board can be used as a USB camera when running appropriate firmware. This enables using ESP32 hardware as part of your camera setup for HMI testing, device monitoring, and automated capture workflows.
+The ESP32-S3-EYE development board can be used as a USB camera when running appropriate firmware, putting ESP32 hardware into your camera setup for HMI testing, device monitoring, and automated capture workflows.
 
 **Hardware Setup:**
 

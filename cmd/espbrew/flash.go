@@ -183,6 +183,13 @@ func runFlash(cmd *cobra.Command, args []string) error {
 		flashOpts.clusterURL = ""
 	}
 
+	// Interrupt-aware context for the whole command: SIGINT/SIGTERM cancels
+	// the local flash path at its next cancellation check so deferred cleanup
+	// (flasher.Close) releases the serial port instead of leaving it wedged
+	// (wiki/espbrew-local-flash-hang.md).
+	flashInterruptCtx, stopInterrupts = interruptContext()
+	defer stopInterrupts()
+
 	// Announce which mode the command will run in, and where the cluster URL
 	// came from, so a bare `espbrew flash` on a machine with ESPBREW_CLUSTER
 	// exported does not silently route through a cluster.
@@ -207,6 +214,24 @@ func runFlash(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	return runFlashLocal(args)
+}
+
+// flashInterruptCtx is the SIGINT/SIGTERM-aware context for the current flash
+// command, set by runFlash. Local flash operations use it so an interrupted
+// flash aborts cleanly and releases the serial port.
+var flashInterruptCtx context.Context
+
+// stopInterrupts tears down the interrupt handler installed by runFlash.
+var stopInterrupts func()
+
+// flashCtx returns the interrupt-aware context for local flash operations,
+// falling back to context.Background() when runFlash did not set one (e.g.
+// direct calls from tests).
+func flashCtx() context.Context {
+	if flashInterruptCtx != nil {
+		return flashInterruptCtx
+	}
+	return context.Background()
 }
 
 // announceFlashMode logs the mode a flash command will run in. Naming the
@@ -1291,7 +1316,7 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 			Chip:     resolveFlashChip(),
 		}
 
-		result := flasher.Flash(context.Background(), req)
+		result := flasher.Flash(flashCtx(), req)
 		close(progress)
 
 		if !result.Success {
@@ -1369,7 +1394,7 @@ func runSingleImage(opts *flashlib.FlasherOptions, firmwarePath string) error {
 	log.Info().Int("bytes", len(data)).Msg("Flashing...")
 
 	start := time.Now()
-	result := flasher.Flash(context.Background(), req)
+	result := flasher.Flash(flashCtx(), req)
 	close(progress)
 	duration := time.Since(start)
 
@@ -1475,7 +1500,7 @@ func runBuildDir() error {
 			Chip:     resolveFlashChip(),
 		}
 
-		result := flasher.Flash(context.Background(), req)
+		result := flasher.Flash(flashCtx(), req)
 		close(progress)
 
 		if !result.Success {

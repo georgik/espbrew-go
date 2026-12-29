@@ -289,6 +289,7 @@ func (f *Flasher) Flash(ctx context.Context, req *FlashRequest) *FlashResult {
 
 	emitPhase(req.Phase, PhaseConnecting)
 
+	log.Debug().Str("port", port).Msg("Creating flasher: opening port and connecting")
 	flasher, err := espflash.New(ctx, port, espOpts)
 	if err != nil {
 		log.Error().Err(err).Str("port", port).Str("original", req.Port).Msg("Failed to create flasher")
@@ -557,6 +558,7 @@ func (f *Flasher) EraseFlash(ctx context.Context, req *EraseRequest) *EraseResul
 	// Open connection
 	emitPhase(req.Phase, PhaseConnecting)
 
+	log.Debug().Str("port", port).Msg("Creating flasher: opening port and connecting")
 	flasher, err := espflash.New(ctx, port, espOpts)
 	if err != nil {
 		return &EraseResult{Success: false, Error: fmt.Errorf("connect: %w", err)}

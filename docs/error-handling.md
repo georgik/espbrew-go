@@ -2,7 +2,10 @@
 
 ## Overview
 
-ESPBrew Cluster includes comprehensive error handling and recovery mechanisms to ensure reliable operation even in the face of network issues, device failures, or unexpected conditions.
+ESPBrew distinguishes transient failures (busy port, USB re-enumeration, network
+blips — retried) from fatal ones (wrong chip, bad image, permission denied —
+reported immediately), and recovers where it safely can. This document explains
+the error taxonomy, the retry rules, and what to do when a flash fails.
 
 ## Job Timeout
 

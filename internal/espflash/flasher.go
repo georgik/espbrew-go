@@ -83,6 +83,15 @@ type FlasherOptions struct {
 	// Default: 7, use 2 for fast mode.
 	ConnectAttempts int
 
+	// OpenTimeout bounds a single serial-port open attempt. The serial Open
+	// call is a blocking C call that cannot be cancelled, and a wedged device
+	// node (seen on macOS with USB-Serial-JTAG after a re-enumeration, see
+	// wiki/espbrew-local-flash-hang.md) can block it indefinitely. Each open
+	// attempt therefore runs under this wall-clock cap so a blocked open
+	// surfaces as an error instead of a silent hang. 0 disables the cap.
+	// Default: 30s.
+	OpenTimeout time.Duration
+
 	// FastMode enables optimized connection for rapid development iteration.
 	// Reduces connection attempts and delays for sub-second sync.
 	// Default: true.
@@ -160,6 +169,7 @@ func DefaultOptions() *FlasherOptions {
 		ChipType:        ChipAuto,
 		ResetMode:       ResetAuto, // Try USB-JTAG, classic, and no-reset strategies
 		ConnectAttempts: 9,         // More attempts for USB-JTAG reset (every 3rd attempt)
+		OpenTimeout:     30 * time.Second,
 		FastMode:        true,
 		Compress:        true,
 		Erase:           false,
@@ -237,18 +247,66 @@ type Flasher struct {
 	LastConnectAttempt int
 }
 
+// openPortFn is the serial-open entry point used by openPortWithRetries. It
+// is a variable so tests can substitute a controllable opener (a real port
+// cannot block on demand).
+var openPortFn = serialheal.Open
+
+// openPortBounded runs a single serial-open attempt under a wall-clock cap.
+// The underlying open is a blocking C call that cannot be cancelled, so the
+// attempt runs in a goroutine and is abandoned when the cap (or the context)
+// fires. An abandoned goroutine may stay blocked inside the driver holding
+// the fd; callers treat the timeout as fatal for the operation, and the
+// process exit reclaims the fd. This turns a silently wedged port (macOS
+// USB-Serial-JTAG, see wiki/espbrew-local-flash-hang.md) into a visible
+// error. timeout <= 0 waits indefinitely (legacy behaviour).
+func openPortBounded(ctx context.Context, portName string, mode *serial.Mode, timeout time.Duration) (serial.Port, error) {
+	type openResult struct {
+		port serial.Port
+		err  error
+	}
+	ch := make(chan openResult, 1)
+	go func() {
+		p, err := openPortFn(portName, mode)
+		ch <- openResult{port: p, err: err}
+	}()
+
+	if timeout <= 0 {
+		// No cap, but cancellation still applies.
+		select {
+		case r := <-ch:
+			return r.port, r.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case r := <-ch:
+		return r.port, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, fmt.Errorf("opening %s timed out after %s: the port did not become available. A wedged device node can block serial open indefinitely (seen on macOS with USB-Serial-JTAG after a re-enumeration); reconnect the board and retry", portName, timeout)
+	}
+}
+
 // openPortWithRetries opens a serial port, retrying while the port reports a
 // transient "busy" condition (EBUSY). That happens when another caller is still
 // holding the port (e.g. the boot-log probe) or when a USB CDC device
 // momentarily detaches after a reset and re-enumerates. Permission, no-such
 // device and similar errors must fail immediately, so only busy conditions are
-// retried. The context bounds the retry so a cancelled/expired job stops.
-func openPortWithRetries(ctx context.Context, portName string, mode *serial.Mode) (serial.Port, error) {
+// retried. The context bounds the retry so a cancelled/expired job stops, and
+// openTimeout caps each individual open attempt (see openPortBounded).
+func openPortWithRetries(ctx context.Context, portName string, mode *serial.Mode, openTimeout time.Duration) (serial.Port, error) {
 	const (
 		maxRetries = 8
 		retryDelay = 500 * time.Millisecond
 	)
 	var lastErr error
+	log.Debug().Str("path", portName).Msg("Opening serial port")
 	for i := 0; i < maxRetries; i++ {
 		if ctx != nil {
 			select {
@@ -257,8 +315,9 @@ func openPortWithRetries(ctx context.Context, portName string, mode *serial.Mode
 			default:
 			}
 		}
-		port, err := serialheal.Open(portName, mode)
+		port, err := openPortBounded(ctx, portName, mode, openTimeout)
 		if err == nil {
+			log.Debug().Str("path", portName).Msg("Serial port opened")
 			return port, nil
 		}
 		lastErr = err
@@ -328,7 +387,7 @@ func New(ctx context.Context, portName string, opts *FlasherOptions) (*Flasher, 
 		StopBits: serial.OneStopBit,
 	}
 
-	port, err := openPortWithRetries(ctx, portName, mode)
+	port, err := openPortWithRetries(ctx, portName, mode, opts.OpenTimeout)
 	if err != nil {
 		cancel() // Clean up child context
 		return nil, fmt.Errorf("open serial port %s: %w", portName, err)

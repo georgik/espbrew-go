@@ -1,6 +1,6 @@
 ## Simulator Backends
 
-ESPBrew supports simulator backends for testing without physical hardware. This enables testing and development workflows without requiring actual ESP32 devices.
+ESPBrew supports simulator backends for testing without physical hardware.
 
 ### Supported Backends
 

@@ -35,7 +35,7 @@ When flashing ELF files (Rust no_std or TinyGo ESP projects), ESPBrew:
 4. Creates ESP-IDF format image with proper checksums
 5. Flashes the complete image
 
-This enables direct flashing of Rust ESP and TinyGo projects without intermediate conversion steps.
+Rust ESP and TinyGo projects flash directly, with no intermediate conversion step.
 
 ### Technical Implementation Notes
 

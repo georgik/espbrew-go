@@ -38,7 +38,7 @@ func TestOpenPortWithRetries(t *testing.T) {
 	defer close(release)
 
 	start := time.Now()
-	p, err := openPortWithRetries(ctx, port, &serial.Mode{BaudRate: 115200})
+	p, err := openPortWithRetries(ctx, port, &serial.Mode{BaudRate: 115200}, 0)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("openPortWithRetries failed: %v", err)

@@ -2,7 +2,7 @@
 
 ## Overview
 
-This feature adds intelligent flash detection to significantly reduce flashing time by skipping reflashing of unchanged firmware regions. The client computes and sends hashes of currently flashed firmware regions (bootloader, partition table, application). The server compares these with the job's expected hashes and instructs the client to only send regions that need updating.
+Flashing skips firmware regions that have not changed since the last flash. The client computes and sends hashes of the currently flashed regions (bootloader, partition table, application); the server compares them with the job's expected hashes and the client only sends the regions that need updating.
 
 ## Problem Statement
 

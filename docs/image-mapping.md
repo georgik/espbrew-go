@@ -2,7 +2,9 @@
 
 ## Overview
 
-The Image Mapping feature allows users to associate physical device locations within camera captures using bounding boxes. This enables automatic device identification during image capture workflows, supporting automated visual verification of flashed devices.
+The Image Mapping feature associates physical device locations within camera
+captures using bounding boxes, so a capture of the rig can be cropped to just
+the board under test — automated visual verification of flashed devices.
 
 ## Use Case
 

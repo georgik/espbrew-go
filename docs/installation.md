@@ -37,6 +37,9 @@ espbrew snap                             # Uses ESPBREW_CLUSTER
 
 # Override with --cluster flag when needed
 espbrew --cluster http://other:8080 flash firmware.bin
+
+# Force local flashing despite ESPBREW_CLUSTER
+espbrew flash --local
 ```
 
 ### Leader Node Configuration
@@ -55,7 +58,7 @@ espbrew cluster --role peer --node-id station-1
 # Daily workflow with environment variables
 export ESPBREW_CLUSTER=http://build-server:8080
 idf.py build
-espbrew flash                          # Auto-build, auto-flash to cluster
+espbrew flash                          # flashes the detected project through the cluster
 espbrew snap --duration 5              # Quick verification
 ```
 

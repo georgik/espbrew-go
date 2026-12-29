@@ -1,8 +1,6 @@
-# Camera Controls Research - V4L2 Go Implementation
+# Camera Controls (V4L2, go4vl)
 
-## Executive Summary
-
-**Status**: VALIDATED
+## Summary
 
 V4L2 camera controls can be programmatically adjusted from Go using the `go4vl` library. Testing confirmed successful control of brightness, contrast, saturation, sharpness, and camera-specific settings.
 
@@ -236,7 +234,7 @@ SUCCESS Captured frame: 65864 bytes
 
 **V4L2 camera controls are viable for ESPBrew**
 
-The go4vl library provides complete control over camera parameters on Linux. This enables:
+go4vl controls camera parameters on Linux:
 - Optimized settings for display photography
 - Consistent image quality
 - Programmatic camera configuration

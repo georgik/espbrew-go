@@ -1,6 +1,6 @@
 ## Windows Support
 
-ESPBrew provides full support for Windows with automatic COM port detection and monitoring.
+ESPBrew runs on Windows: COM ports are detected and monitored automatically.
 
 ### COM Port Detection
 
@@ -57,7 +57,7 @@ The serial monitor interface automatically handles Windows COM port paths withou
 
 ## Linux Support
 
-ESPBrew provides full support for Linux with stable device paths via `/dev/serial/by-id` and USB hub power control integration.
+On Linux, espbrew uses stable device paths via `/dev/serial/by-id` and integrates with USB hub power control.
 
 ### Device Discovery
 
