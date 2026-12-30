@@ -178,11 +178,11 @@ func (d *TinyGoDetector) GetArtifacts(buildDir string) (*BuildArtifacts, error) 
 			}
 			p := filepath.Join(dir, entry.Name())
 			switch {
-			case strings.HasSuffix(entry.Name(), ".elf") && isELFFile(p):
+			case strings.HasSuffix(entry.Name(), ".elf") && isELFFileAtPath(p):
 				elfs = append(elfs, p)
 			case strings.HasSuffix(entry.Name(), ".bin") && isTinyGoImageFile(p):
 				bins = append(bins, p)
-			case !strings.Contains(entry.Name(), ".") && isELFFile(p):
+			case !strings.Contains(entry.Name(), ".") && isELFFileAtPath(p):
 				// Extension-less output: `tinygo build` without -o writes
 				// an ELF named after the module.
 				elfs = append(elfs, p)
@@ -268,8 +268,11 @@ func older(a, b string) bool {
 	return ai.ModTime().Before(bi.ModTime())
 }
 
-// isELFFile reports whether path starts with the ELF magic.
-func isELFFile(path string) bool {
+// isELFFileAtPath reports whether the file at path starts with the ELF
+// magic. (Named differently from wasm.go's isELFFile([]byte) — both compile
+// into the js/wasm build, where the byte-slice variant is used by the
+// virtual-FS scanners.)
+func isELFFileAtPath(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
