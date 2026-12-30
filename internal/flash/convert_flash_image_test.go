@@ -23,7 +23,7 @@ func TestConvertELFToFlashImage(t *testing.T) {
 		t.Skip("C3 ELF fixture not available")
 	}
 
-	img, err := ConvertELFToFlashImage(elf, chips.ChipESP32C3, 0)
+	img, err := ConvertELFToFlashImage(elf, chips.ChipESP32C3, 0, 0)
 	if err != nil {
 		t.Fatalf("ConvertELFToFlashImage: %v", err)
 	}

@@ -16,7 +16,7 @@ func TestS3ConvertAppOnlyProbe(t *testing.T) {
 	if err != nil {
 		t.Skipf("skipping: /tmp/s3_box.elf not present (%v)", err)
 	}
-	app, err := ConvertELFToAppImage(elf, chips.ChipESP32S3, 0)
+	app, err := ConvertELFToAppImage(elf, chips.ChipESP32S3, 0, 0)
 	if err != nil {
 		t.Fatalf("convert app-only: %v", err)
 	}

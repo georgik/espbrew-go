@@ -8,7 +8,7 @@ Everything — tests, multi-platform release builds, and the container image —
 
 | File | Trigger | What it does |
 |------|---------|--------------|
-| `ci.yml` | push to `main`/`develop`, PRs | Tests on Linux/macOS/Windows, WASM build + size check, lint (`go vet`) |
+| `ci.yml` | push to `main`/`develop`, PRs | Tests on Linux (amd64 + arm64), WASM build + size check, lint (`go vet`) |
 | `release.yml` | version tags `v*` | Builds all platforms in parallel (linux amd64/arm64, darwin arm64, windows), uploads artifacts, creates the GitHub Release with SHA256 checksums |
 | `publish-image.yml` | **manual** (`workflow_dispatch`) | Bundles the pre-built release binary into a container image and pushes it to `ghcr.io` |
 | `demo.yml` | **manual** (`workflow_dispatch`) | Builds the WASM demo and deploys it to GitHub Pages |
@@ -96,8 +96,13 @@ cross-compilation:
 
 ### CI (`.github/workflows/ci.yml`)
 - Runs on: Pull requests, pushes to `main`/`develop`
-- Tests on: Linux, macOS, Windows (with `-race`)
-- WASM build + 5 MB size warning
+- Tests on: Linux amd64 + Linux arm64 (with `-race`). **macOS is temporarily
+  disabled** (2026-12-30): hosted macOS runners were not being acquired, which
+  reddened the whole run; the team develops on macOS, so the local `go test ./...`
+  / `-race` is the indicator for now. Re-add `macos-latest` to the matrix once the
+  runners are available. Windows is excluded from the test matrix because `go test
+  -race` needs a C compiler the windows runners do not ship.
+- WASM build + 10 MB size warning
 - Lint: `go vet` (golangci-lint is pending Go 1.26 support)
 
 ### Release (`.github/workflows/release.yml`)

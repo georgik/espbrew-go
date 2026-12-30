@@ -150,6 +150,68 @@ see both the espbrew client output and the node's own log in one console.
   you can see the exact failure point when diagnosing a flash.
 - `--monitor` attaches the serial monitor after flashing.
 
+### Flash size
+
+When espbrew converts an ELF (Rust no_std projects, full-image conversion) it generates a
+partition table and stamps the image/bootloader headers with a flash size. The target's ROM
+seeds its flash-chip size from the bootloader header's `spi_size` field and rejects any partition
+table that exceeds it — a table generated for 4MB flashed to a 2MB board boot-loops with
+`partition 2 invalid ... exceeds flash chip size 0x200000`. So espbrew resolves the target's
+flash size in this order:
+
+1. **`--fs` flag** (explicit): `./espbrew flash --fs 2MB ...` — one of `1MB`, `2MB`, `4MB`,
+   `8MB`, `16MB`, `32MB`, `64MB`, `128MB`.
+2. **`flash_size` in espbrew.toml** `[[devices]]` (client/network-device mode) — state the
+   board's real flash size once instead of passing `--fs` every time.
+3. **`CONFIG_ESPTOOLPY_FLASHSIZE`** from the project's flash_args / `sdkconfig` /
+   `sdkconfig.defaults` (ESP-IDF builds declare it automatically).
+4. **Chip default** (4MB, 16MB on the ESP32-P4) — used with a warning naming the escape hatches
+   above, so a wrong assumption is visible instead of silent.
+
+The generated partition table is always sized FROM the resolved value, so it can never exceed
+the declared flash.
+
+```toml
+# espbrew.toml — per-board flash size (client mode)
+[[devices]]
+endpoint   = "http://board-ip"
+chip       = "ESP32-C3"
+board_model = "ESP32-C3-LCDkit"
+flash_size = "2MB"
+```
+
+### Progress output
+
+`flash` and `erase` render progress in a style that adapts to who is watching, controlled by
+the global **`--progress`** flag (also settable via `ESPBREW_PROGRESS`):
+
+| Value | Behaviour |
+| --- | --- |
+| `auto` (default) | animated bar on a terminal; clean one-line-per-state output through a pipe, in CI, or for agents |
+| `bar` | always the animated `\r` progress bar (human at a console) |
+| `lines` | one plain line per state change, no redraw ticks (`app.bin: 45% running`) |
+| `json` | one JSON object per event on stdout (agents / CI parsers) |
+| `off` | no progress output; the final ✓/✗ summary is still printed |
+
+Resolution order: explicit `--progress` → `ESPBREW_PROGRESS` → CI mode (`--ci`/CI env/`--quiet`,
+which forces `lines`) → TTY detection (`bar` on a terminal, `lines` otherwise). The auto-default
+is the point: an agent or CI job driving espbrew through a pipe gets clean, structured output
+**without changing its invocation**, while a human at a console keeps the bar.
+
+In `json` mode each event is a single line on stdout (human/agent logs stay on stderr via the
+logger), e.g.:
+
+```json
+{"event":"job_submitted","image":"app.bin","target":"device","index":3,"total":3,"job_id":"…"}
+{"event":"image_progress","image":"app.bin","target":"device","index":3,"total":3,"percent":45,"state":"running"}
+{"event":"image_done","image":"app.bin","target":"device","index":3,"total":3,"ok":true,"duration_ms":7213}
+{"event":"flash_complete","images":3,"ok":true}
+```
+
+Events: `job_submitted`, `image_progress`, `image_done`, `flash_complete`, `flash_error`.
+`lines` mode throttles progress ticks (one line per state change or per 10%), so a flash never
+floods the log. See `wiki/agent-friendly-progress-output.md`.
+
 ### Flash Batch (multi-board manifest)
 
 Flash and monitor **every board in a manifest** in a single invocation. This is the

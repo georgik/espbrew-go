@@ -147,12 +147,29 @@ go run tools/update-stubs.go
 
 ### Test Data
 
-Some integration tests require ESP32 ELF files. See [internal/flash/testdata/README.md](internal/flash/testdata/README.md) for setup instructions.
+**No binary fixtures live in version control.** Tests that need ELF/image inputs
+build them in code or gate them behind an environment variable, so the suite is
+machine-independent and CI never depends on committed binaries.
 
-Tests requiring external data will skip gracefully if not available. To run all tests:
+- **Synthetic in-code fixtures.** `internal/flash/testutil.SyntheticELF` renders
+  minimal ELF32-LE files (sections + optional symbol table) from Go structs, so
+  the TinyGo image converter and chip-detection tests assert exact byte layouts
+  without any fixture file. See `internal/flash/tinygo_test.go`.
+- **Env-gated ground-truth tests.** Tests that compare against real toolchain or
+  hardware output skip unless an env var points at the input:
 
-```bash
-export ESPBREW_TEST_ELF="/path/to/your/esp32s3-binary"
-go test ./internal/flash/... -v
-```
+  | Env var | Enables | Needs |
+  | --- | --- | --- |
+  | `ESPBREW_TEST_ELF` | flash-conversion / ELF-structure tests (`internal/flash`) | a real ESP32-S3 ELF |
+  | `EB_PROBE_ELF` | the convert size-probe test | a real ESP32 ELF |
+  | `ESPBREW_TINYGO_GROUNDTRUTH=1` | the TinyGo ground-truth test (builds a blinky in a temp dir and byte-compares `ConvertELFToTinyGoImage` against `tinygo build -o out.bin`) | the `tinygo` toolchain on `PATH` |
+
+  Each test skips gracefully when its env var is unset or the input is missing, so
+  a plain `go test ./...` passes on any machine. To run the gated tests locally:
+
+  ```bash
+  export ESPBREW_TEST_ELF="/path/to/your/esp32s3-binary"
+  export ESPBREW_TINYGO_GROUNDTRUTH=1   # optional; needs tinygo on PATH
+  go test ./internal/flash/... -v
+  ```
 

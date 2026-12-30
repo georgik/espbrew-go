@@ -99,7 +99,7 @@ func init() {
 	flashCmd.Flags().StringVar(&flashOpts.chipRev, "chip-rev", "", "Target chip revision, e.g. 3.1 or 301 (ESP32-P4: >=3.0 selects the v3 bootloader variant; default 3.0)")
 	flashCmd.Flags().StringVar(&flashOpts.flashMode, "fm", "keep", "Flash mode (keep, qio, qout, dio, dout)")
 	flashCmd.Flags().StringVar(&flashOpts.flashFreq, "ff", "keep", "Flash frequency (keep, 80m, 40m, 26m, 20m)")
-	flashCmd.Flags().StringVar(&flashOpts.flashSize, "fs", "keep", "Flash size (keep, 1MB, 2MB, 4MB, 8MB, 16MB)")
+	flashCmd.Flags().StringVar(&flashOpts.flashSize, "fs", "keep", "Flash size for generated images: partition table + image/bootloader headers (keep, 1MB, 2MB, 4MB, 8MB, 16MB, 32MB, 64MB, 128MB). Defaults to CONFIG_ESPTOOLPY_FLASHSIZE from flash_args/sdkconfig, or the chip default (4MB) with a warning")
 	flashCmd.Flags().BoolVar(&flashOpts.erase, "erase", false, "Enable erase before flash (default: false)")
 	flashCmd.Flags().BoolVar(&flashOpts.eraseAll, "erase-all", false, "Erase entire flash before writing")
 	flashCmd.Flags().BoolVar(&flashOpts.noCompress, "no-compress", false, "Disable compression")
@@ -183,6 +183,12 @@ var detectedRustPartAndApp bool
 var detectedDiagram string
 
 func runFlash(cmd *cobra.Command, args []string) error {
+	// Capture whether --fs was explicitly set before anything can overwrite
+	// flashOpts.flashSize (flash_args parsing fills it from
+	// CONFIG_ESPTOOLPY_FLASHSIZE); resolveFlashSizeMB relies on this to tell an
+	// explicit user choice from a project-declared one.
+	fsFlagExplicit = cmd.Flags().Changed("fs") && flashOpts.flashSize != "keep"
+
 	// --local forces the local path even when ESPBREW_CLUSTER is exported:
 	// the env var is folded into the --cluster default at command-construction
 	// time, so without this the only escape hatch was the (undocumented)
@@ -413,6 +419,24 @@ func runFlashFromConfig(args []string) error {
 			Str("endpoint", endpoint).
 			Str("alias", d.Alias).
 			Msg("Flashing network device")
+
+		// Per-device flash_size property (espbrew.toml): the board's real SPI
+		// flash size, used when generating partition tables / image headers for
+		// this endpoint's target so they never exceed the chip. The --fs flag
+		// takes precedence (see resolveFlashSizeMB). Reset per device so one
+		// device's property does not leak into the next.
+		deviceFlashSizeMB = 0
+		if d.FlashSize != "" {
+			mb, ok := parseFlashSizeMB(d.FlashSize)
+			if !ok {
+				log.Warn().
+					Str("flash_size", d.FlashSize).
+					Str("device", d.Alias).
+					Msg("Unparseable flash_size in espbrew.toml; ignoring (use 1MB, 2MB, 4MB, 8MB, 16MB, 32MB, 64MB or 128MB)")
+			} else {
+				deviceFlashSizeMB = mb
+			}
+		}
 
 		prevCluster := flashOpts.clusterURL
 		flashOpts.clusterURL = endpoint
@@ -645,6 +669,114 @@ func detectChipFromIDFProject(cwd string) chips.Chip {
 	return 0
 }
 
+// deviceFlashSizeMB is the per-device flash-size override from the
+// espbrew.toml [[devices]] flash_size property, set by the network-device
+// flash path (runFlashFromConfig) before driving each endpoint. 0 means
+// "not set".
+var deviceFlashSizeMB uint32
+
+// fsFlagExplicit records whether --fs was explicitly set on the command line
+// (and to a real value, not "keep"). It is captured at the start of runFlash
+// because flash_args parsing later overwrites flashOpts.flashSize from
+// CONFIG_ESPTOOLPY_FLASHSIZE, and resolveFlashSizeMB must still know whether
+// the size came from the user. It is a plain variable (rather than consulting
+// flashCmd.Flags().Changed) to avoid an initialization cycle between the
+// command tree and the conversion chain.
+var fsFlagExplicit bool
+
+// parseFlashSizeMB parses a flash-size string such as "2MB", "4MB" or "16MB"
+// (case-insensitive; a bare number like "2" is accepted as megabytes) and
+// returns the size in megabytes. It reports false for anything that is not a
+// supported SPI flash size (1, 2, 4, 8, 16, 32, 64, 128 MB).
+func parseFlashSizeMB(s string) (uint32, bool) {
+	v := strings.TrimSpace(strings.ToLower(s))
+	v = strings.TrimSuffix(v, "mb")
+	v = strings.TrimSuffix(v, "m")
+	mb, err := strconv.ParseUint(v, 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	switch uint32(mb) {
+	case 1, 2, 4, 8, 16, 32, 64, 128:
+		return uint32(mb), true
+	}
+	return 0, false
+}
+
+// flashSizeFromSDKConfig reads CONFIG_ESPTOOLPY_FLASHSIZE from an ESP-IDF
+// project's sdkconfig (falling back to sdkconfig.defaults) and returns the
+// declared flash size in megabytes. Rust no_std projects usually have no
+// sdkconfig, but IDF-based ones do, and this is the authoritative declaration
+// of the flash size an ESP-IDF build targets. Returns false when no file
+// exists or the value is missing/unparseable.
+func flashSizeFromSDKConfig(dir string) (uint32, bool) {
+	for _, name := range []string{"sdkconfig", "sdkconfig.defaults"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if !strings.HasPrefix(line, "CONFIG_ESPTOOLPY_FLASHSIZE=") {
+				continue
+			}
+			val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(line, "CONFIG_ESPTOOLPY_FLASHSIZE=")), "\"")
+			if mb, ok := parseFlashSizeMB(val); ok {
+				return mb, true
+			}
+			log.Warn().Str("value", val).Str("file", name).Msg("Unparseable CONFIG_ESPTOOLPY_FLASHSIZE; ignoring")
+		}
+	}
+	return 0, false
+}
+
+// resolveFlashSizeMB resolves the target's SPI flash size in megabytes for
+// image generation. Resolution order:
+//
+//  1. the --fs flag (explicit user choice)
+//  2. the espbrew.toml [[devices]] flash_size property (network-device mode;
+//     the user's explicit statement about the physical board)
+//  3. CONFIG_ESPTOOLPY_FLASHSIZE carried in flash_args (ESP-IDF builds)
+//  4. CONFIG_ESPTOOLPY_FLASHSIZE from sdkconfig / sdkconfig.defaults
+//  5. 0 = chip default (4MB, 16MB on the ESP32-P4), with a warning
+//
+// The result is passed to the ELF converters, which generate the partition
+// table FROM it — so the table can never exceed the declared flash. That is
+// the fix for the "partition 2 invalid ... exceeds flash chip size" boot
+// abort on sub-4MB targets (e.g. the 2MB ESP32-C3-LCDkit), which the old
+// hardcoded 4MB default produced while espbrew reported success.
+func resolveFlashSizeMB() (uint32, error) {
+	if fsFlagExplicit && flashOpts.flashSize != "keep" {
+		mb, ok := parseFlashSizeMB(flashOpts.flashSize)
+		if !ok {
+			return 0, fmt.Errorf("invalid --fs value %q: use one of 1MB, 2MB, 4MB, 8MB, 16MB, 32MB, 64MB, 128MB", flashOpts.flashSize)
+		}
+		log.Info().Uint32("flash_size_mb", mb).Str("source", "--fs flag").Msg("Resolved flash size")
+		return mb, nil
+	}
+	if deviceFlashSizeMB != 0 {
+		log.Info().Uint32("flash_size_mb", deviceFlashSizeMB).Str("source", "espbrew.toml flash_size").Msg("Resolved flash size")
+		return deviceFlashSizeMB, nil
+	}
+	if flashOpts.flashSize != "keep" {
+		mb, ok := parseFlashSizeMB(flashOpts.flashSize)
+		if !ok {
+			return 0, fmt.Errorf("invalid flash size %q from flash_args: use one of 1MB, 2MB, 4MB, 8MB, 16MB, 32MB, 64MB, 128MB", flashOpts.flashSize)
+		}
+		log.Info().Uint32("flash_size_mb", mb).Str("source", "flash_args").Msg("Resolved flash size")
+		return mb, nil
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if mb, ok := flashSizeFromSDKConfig(cwd); ok {
+			log.Info().Uint32("flash_size_mb", mb).Str("source", "sdkconfig").Msg("Resolved flash size")
+			return mb, nil
+		}
+	}
+	log.Warn().Msg("Flash size not specified; assuming the chip default (4MB, 16MB on ESP32-P4). " +
+		"If the target's flash differs (e.g. a 2MB ESP32-C3 board), pass --fs 2MB or set flash_size in espbrew.toml")
+	return 0, nil
+}
+
 func detectChipFromProject(cwd string, projType project.ProjectType) chips.Chip {
 	if projType != project.ProjectTypeRustESP {
 		return 0
@@ -869,8 +1001,15 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 	// table — instead of trusting whatever bootloader is already on the target.
 	// ESP-IDF / TinyGo projects keep the full merged image at offset 0 as well.
 	rev := resolveFlashRevision(chip)
+	// Resolve the target's flash size so the generated partition table (and the
+	// image/bootloader header declarations) match the real chip — a table larger
+	// than the flash makes the target abort its boot. See resolveFlashSizeMB.
+	flashSizeMB, ferr := resolveFlashSizeMB()
+	if ferr != nil {
+		return flashImagePayload{}, ferr
+	}
 	if detectedRustPartAndApp && chip != chips.ChipESP32P4 {
-		converted, err = flashlib.ConvertELFToPartitionAndAppImage(data, chip, rev)
+		converted, err = flashlib.ConvertELFToPartitionAndAppImage(data, chip, rev, flashSizeMB)
 		if err != nil {
 			return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 		}
@@ -892,7 +1031,7 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 		return payload, nil
 	}
 
-	converted, err = flashlib.ConvertELFToFlashImage(data, chip, rev)
+	converted, err = flashlib.ConvertELFToFlashImage(data, chip, rev, flashSizeMB)
 	if err != nil {
 		return flashImagePayload{}, fmt.Errorf("convert %s to flash image: %w", filepath.Base(path), err)
 	}
@@ -998,8 +1137,16 @@ func runFlashRemote(args []string) error {
 		// boot. espbrew's own revision-aware bootloader, patched to declare the
 		// same size as the partition table, removes that mismatch.
 		rev := resolveFlashRevision(chip)
+		// Resolve the target's flash size so the generated partition table (and
+		// the image/bootloader header declarations) match the real chip — a table
+		// larger than the flash makes the target abort its boot.
+		// See resolveFlashSizeMB.
+		flashSizeMB, ferr := resolveFlashSizeMB()
+		if ferr != nil {
+			return ferr
+		}
 		if detectedRustPartAndApp && chip != chips.ChipESP32P4 {
-			converted, err = flashlib.ConvertELFToPartitionAndAppImage(firmwareData, chip, rev)
+			converted, err = flashlib.ConvertELFToPartitionAndAppImage(firmwareData, chip, rev, flashSizeMB)
 			if err != nil {
 				return fmt.Errorf("convert ELF to flash image: %w", err)
 			}
@@ -1012,7 +1159,7 @@ func runFlashRemote(args []string) error {
 				Str("chip", chip.String()).
 				Msg("Converted ELF to partition-table+app flash image (Rust project)")
 		} else {
-			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, rev)
+			converted, err = flashlib.ConvertELFToFlashImage(firmwareData, chip, rev, flashSizeMB)
 			if err != nil {
 				return fmt.Errorf("convert ELF to flash image: %w", err)
 			}
@@ -1110,6 +1257,8 @@ func runFlashRemote(args []string) error {
 		maxAttempts = 1
 	}
 
+	resetProgressThrottle()
+
 	var lastErr error
 	// prevJobID tracks the most recently submitted flash job. A retry that
 	// re-submits while the previous job is still flashing must wait for it to
@@ -1176,14 +1325,17 @@ func runFlashRemote(args []string) error {
 		prevJobID = flashResp.JobID
 
 		log.Info().Str("job_id", flashResp.JobID).Msg("Flash job submitted, streaming progress...")
+		progressJobSubmitted(uploadName, selector, 1, 1, flashResp.JobID)
 
 		// Connect to progress WebSocket
 		progressClient, err := client.ConnectProgress(flashResp.JobID)
 		if err != nil {
 			log.Warn().Err(err).Msg("Could not connect to progress WebSocket")
-			fmt.Printf("Job ID: %s\n", flashResp.JobID)
-			fmt.Printf("Status: %s\n", flashResp.Status)
-			fmt.Printf("Device: %s\n", flashResp.DevicePath)
+			if resolveProgressMode() != ProgressJSON {
+				fmt.Printf("Job ID: %s\n", flashResp.JobID)
+				fmt.Printf("Status: %s\n", flashResp.Status)
+				fmt.Printf("Device: %s\n", flashResp.DevicePath)
+			}
 			continue
 		}
 
@@ -1191,29 +1343,33 @@ func runFlashRemote(args []string) error {
 		// close (no explicit complete message) is not mistaken for success.
 		var streamErr error
 		completed := false
+		imageStart := time.Now()
 
-		// Stream progress
+		// Stream progress. All progress rendering goes through the progress
+		// emitter (see progress.go) so the output adapts to --progress /
+		// TTY / CI: an animated bar on a terminal, clean one-line-per-state
+		// output through a pipe or in CI, JSON events for agents, or silence.
 		lastProgress := -1
 		streamErr = progressClient.Stream(func(msg cluster.ProgressMessage) {
 			switch msg.Type {
 			case "init":
-				fmt.Printf("\nJob ID: %s\n", msg.JobID)
-				fmt.Printf("Device: %s\n\n", devicePath)
+				if resolveProgressMode() != ProgressJSON {
+					fmt.Printf("\nJob ID: %s\n", msg.JobID)
+					fmt.Printf("Device: %s\n\n", devicePath)
+				}
 			case "log":
 				// S31 node's own [flash] trace, streamed live over the WS.
 				emitNodeLog(msg.Line)
 			case "progress":
 				if msg.Progress > lastProgress {
-					displayProgressBar(msg.Progress, msg.Status)
+					progressImage(uploadName, selector, 1, 1, msg.Progress, msg.Status)
 					lastProgress = msg.Progress
 				}
 			case "complete":
 				completed = true
-				if msg.Status == "completed" {
-					fmt.Printf("\n✓ Flash completed successfully!\n")
-				} else {
-					fmt.Printf("\n✗ Flash failed: %s\n", msg.Error)
-				}
+				ok := msg.Status == "completed"
+				progressImageDone(uploadName, selector, 1, 1, ok, time.Since(imageStart), msg.Error)
+				progressFlashComplete(1, ok)
 			}
 		})
 		progressClient.Close()
@@ -1298,20 +1454,6 @@ func emitNodeLog(line string) {
 		return
 	}
 	fmt.Fprint(os.Stdout, line)
-}
-
-func displayProgressBar(progress int, status string) {
-	const barWidth = 40
-	filled := int(float64(progress) / 100.0 * float64(barWidth))
-	bar := ""
-	for i := 0; i < barWidth; i++ {
-		if i < filled {
-			bar += "="
-		} else {
-			bar += " "
-		}
-	}
-	fmt.Printf("\r[%s] %d%% %s", bar, progress, status)
 }
 
 // resolveDevice resolves device identifier to port path using inventory
@@ -1532,10 +1674,12 @@ func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) er
 		})
 	}
 
+	resetProgressThrottle()
 	progress := make(chan int, 10)
 	go func() {
 		for pct := range progress {
 			log.Info().Int("progress", pct).Msg("Flashing")
+			progressImage("firmware", "", 1, 1, pct, "flashing")
 		}
 	}()
 
@@ -1548,9 +1692,11 @@ func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) er
 	close(progress)
 
 	if !result.Success {
+		progressFlashComplete(len(parts), false)
 		return fmt.Errorf("flash failed: %w", result.Error)
 	}
 
+	progressFlashComplete(len(parts), true)
 	log.Info().Msg("All images flashed successfully")
 
 	if flashOpts.monitorAfter {
@@ -1616,10 +1762,12 @@ func runSingleImage(opts *flashlib.FlasherOptions, firmwarePath string) error {
 
 	flasher := flashlib.NewFlasher(opts)
 
+	resetProgressThrottle()
 	progress := make(chan int, 10)
 	go func() {
 		for pct := range progress {
 			log.Info().Int("progress", pct).Msg("Flashing")
+			progressImage("firmware", "", 1, 1, pct, "flashing")
 		}
 	}()
 
@@ -1639,9 +1787,11 @@ func runSingleImage(opts *flashlib.FlasherOptions, firmwarePath string) error {
 	duration := time.Since(start)
 
 	if !result.Success {
+		progressFlashComplete(1, false)
 		return fmt.Errorf("flash failed: %w", result.Error)
 	}
 
+	progressFlashComplete(1, true)
 	log.Info().Str("duration", duration.String()).Msg("Flash complete")
 
 	if flashOpts.monitorAfter {
@@ -1725,10 +1875,13 @@ func runBuildDir() error {
 			Int("bytes", len(data)).
 			Msg("Flashing")
 
+		fileStart := time.Now()
+		resetProgressThrottle()
 		progress := make(chan int, 10)
 		go func() {
 			for pct := range progress {
 				log.Info().Str("file", file.Path).Int("progress", pct).Msg("Flashing")
+				progressImage(file.Path, "", i+1, len(parsed.Files), pct, "flashing")
 			}
 		}()
 
@@ -1744,12 +1897,16 @@ func runBuildDir() error {
 		close(progress)
 
 		if !result.Success {
+			progressImageDone(file.Path, "", i+1, len(parsed.Files), false, time.Since(fileStart), result.Error.Error())
+			progressFlashComplete(len(parsed.Files), false)
 			return fmt.Errorf("%s flash failed: %w", file.Path, result.Error)
 		}
 
+		progressImageDone(file.Path, "", i+1, len(parsed.Files), true, time.Since(fileStart), "")
 		log.Info().Str("file", file.Path).Msg("Flashed successfully")
 	}
 
+	progressFlashComplete(len(parsed.Files), true)
 	log.Info().Msg("All files from flash_args flashed successfully")
 
 	if flashOpts.monitorAfter {
@@ -1934,7 +2091,7 @@ func runFlashRemoteMultiImage() error {
 		for i, img := range images {
 			payload, err := resolveFlashImage(img.path)
 			if err != nil {
-				ciFlashFail(flashAlias, img.name, err)
+				progressFlashError(img.name, flashAlias, err.Error())
 				return fmt.Errorf("read %s: %w", img.name, err)
 			}
 
@@ -1963,12 +2120,11 @@ func runFlashRemoteMultiImage() error {
 			log.Info().Str("image", img.name).Str("path", img.path).Int("offset", flashOffset).
 				Int("index", i+1).Int("total", len(images)).Msg("Uploading to cluster")
 
-			ciFlashLine(flashAlias, img.name, "flashing…")
 			imageStart := time.Now()
 
 			uploadResp, err := client.UploadFirmwareBytes(payload.name, payload.data)
 			if err != nil {
-				ciFlashFail(flashAlias, img.name, err)
+				progressFlashError(img.name, flashAlias, err.Error())
 				return fmt.Errorf("upload %s: %w", img.name, err)
 			}
 
@@ -1987,57 +2143,43 @@ func runFlashRemoteMultiImage() error {
 
 			flashResp, err := client.SubmitFlash(submitReq)
 			if err != nil {
-				ciFlashFail(flashAlias, img.name, err)
+				progressFlashError(img.name, flashAlias, err.Error())
 				return fmt.Errorf("submit flash %s: %w", img.name, err)
 			}
 
 			log.Info().Str("image", img.name).Str("job_id", flashResp.JobID).Msg("Flash job submitted")
+			progressJobSubmitted(img.name, flashAlias, i+1, len(images), flashResp.JobID)
 
 			// Wait for completion
 			progressClient, err := client.ConnectProgress(flashResp.JobID)
 			if err != nil {
 				log.Warn().Err(err).Msg("Could not connect to progress WebSocket")
-				ciFlashFail(flashAlias, img.name, err)
+				progressFlashError(img.name, flashAlias, err.Error())
 				return fmt.Errorf("monitoring %s: %w", img.name, err)
 			}
 
 			completed := false
-			showedWaiting := false
+			// All progress rendering goes through the progress emitter (see
+			// progress.go): an animated bar on a terminal, clean
+			// one-line-per-state output through a pipe or in CI, JSON events
+			// for agents, or silence with --progress=off.
 			err = progressClient.Stream(func(msg cluster.ProgressMessage) {
 				switch msg.Type {
 				case "init":
-					// The animated bar is only useful for a human at a console;
-					// in CI mode we print one concise line instead (see ci.go).
-					if !ciModeEnabled() && !showedWaiting {
-						displayProgressBar(0, fmt.Sprintf("%s: pending", img.name))
-						showedWaiting = true
-					}
+					progressImage(img.name, flashAlias, i+1, len(images), 0, "pending")
 				case "log":
 					// S31 node's own [flash] trace, streamed live over the WS.
 					emitNodeLog(msg.Line)
 				case "progress":
-					showedWaiting = true
-					if ciModeEnabled() {
-						return
-					}
+					state := "running"
 					if msg.Progress == 0 && msg.Status == "running" {
-						displayProgressBar(0, fmt.Sprintf("%s: preparing...", img.name))
-					} else {
-						displayProgressBar(msg.Progress, fmt.Sprintf("%s: running", img.name))
+						state = "preparing"
 					}
+					progressImage(img.name, flashAlias, i+1, len(images), msg.Progress, state)
 				case "complete":
 					completed = true
-					if msg.Status == "completed" {
-						ciFlashOK(flashAlias, img.name, time.Since(imageStart))
-						if !ciModeEnabled() {
-							fmt.Printf("\n✓ %s flashed successfully\n", img.name)
-						}
-					} else {
-						ciFlashFail(flashAlias, img.name, fmt.Errorf("%s", msg.Error))
-						if !ciModeEnabled() {
-							fmt.Printf("\n✗ %s flash failed: %s\n", img.name, msg.Error)
-						}
-					}
+					ok := msg.Status == "completed"
+					progressImageDone(img.name, flashAlias, i+1, len(images), ok, time.Since(imageStart), msg.Error)
 				}
 			})
 			progressClient.Close()
@@ -2065,6 +2207,8 @@ func runFlashRemoteMultiImage() error {
 		maxAttempts = 1
 	}
 
+	resetProgressThrottle()
+
 	var flashErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if attempt > 1 {
@@ -2077,9 +2221,11 @@ func runFlashRemoteMultiImage() error {
 		}
 	}
 	if flashErr != nil {
+		progressFlashComplete(len(images), false)
 		return flashErr
 	}
 
+	progressFlashComplete(len(images), true)
 	log.Info().Msg("All images flashed successfully")
 	ciNotice(fmt.Sprintf("%s: flashed %d image(s) via cluster", flashAlias, len(images)))
 

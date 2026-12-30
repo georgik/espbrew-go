@@ -25,7 +25,7 @@ func TestS3ConvertPartAndAppProbe(t *testing.T) {
 
 	// Reference sizes from a full image (bootloader + partition table + app).
 	// Sizes are deterministic even though the app bytes are not.
-	multi, err := ConvertELFToESPImage(elf, chips.ChipESP32S3, 0)
+	multi, err := ConvertELFToESPImage(elf, chips.ChipESP32S3, 0, 0)
 	if err != nil {
 		t.Fatalf("convert full image: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestS3ConvertPartAndAppProbe(t *testing.T) {
 		t.Fatalf("missing partition table or app in full image (pt=%d app=%d)", ptLen, appLen)
 	}
 
-	blob, err := ConvertELFToPartitionAndAppImage(elf, chips.ChipESP32S3, 0)
+	blob, err := ConvertELFToPartitionAndAppImage(elf, chips.ChipESP32S3, 0, 0)
 	if err != nil {
 		t.Fatalf("convert partition+app: %v", err)
 	}

@@ -316,6 +316,32 @@ type + section addresses) or `TinyGoChipFromBin` (header chip_id) — feeding bo
 the chip-aware port selection. Without an inferable chip the flash fails loudly ("pass --chip")
 rather than flashing a wrong-format image.
 
+### Flash size: the partition table never exceeds the chip
+
+The converters (`ConvertELFToESPImage`, `ConvertELFToFlashImage`,
+`ConvertELFToAppImage`, `ConvertELFToPartitionAndAppImage`) take an explicit
+`flashSizeMB` parameter (`0` = chip default: 4MB, 16MB on the ESP32-P4). It
+drives three things that must agree: the app image header's flash-config byte,
+the bootloader header's `spi_size` field (the ROM seeds
+`g_rom_flashchip.chip_size` from it), and the generated partition table
+(`DefaultPartitionTable` sizes the factory app to `flashSize - 0x10000`).
+
+The target verifies every partition against that `spi_size`-seeded value, so a
+table generated for a larger flash than the chip aborts the boot with
+`partition 2 invalid ... exceeds flash chip size` — while the client used to
+report success. That was the hardcoded-4MB bug on sub-4MB targets (e.g. the
+2MB ESP32-C3-LCDkit; `wiki/rust-cluster-flash-size.md`). The table is now
+generated FROM the resolved size, so the mismatch is impossible by construction,
+and sizes outside 1/2/4/8/16/32/64/128 MB fail fast.
+
+The client resolves the size (`resolveFlashSizeMB` in `cmd/espbrew/flash.go`)
+in this order: `--fs` flag → `flash_size` in espbrew.toml `[[devices]]`
+(client mode) → `CONFIG_ESPTOOLPY_FLASHSIZE` from flash_args / sdkconfig /
+sdkconfig.defaults → chip default (with a warning naming the escape hatches).
+It is wired into both Rust `detectedRustPartAndApp` call sites (local
+`resolveFlashImage` and the remote single-image path) and the full-image
+conversion path.
+
 ### Single-attempt mode
 
 `flash-retries` defaults to 3, and each attempt runs its own reset cycle. When diagnosing *where*

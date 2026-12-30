@@ -207,7 +207,7 @@ func (f *Flasher) Flash(ctx context.Context, req *FlashRequest) *FlashResult {
 		revision := flasher.Revision()
 		log.Info().Int("revision", revision).Msg("Detected chip revision")
 
-		bin, err := ConvertELFToESPImage(firmware, chip, revision)
+		bin, err := ConvertELFToESPImage(firmware, chip, revision, 0)
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to convert ELF to ESP-IDF image")
 			return &FlashResult{Success: false, Error: fmt.Errorf("ELF conversion: %w", err)}
@@ -505,7 +505,7 @@ func (f *Flasher) flashVirtual(ctx context.Context, req *FlashRequest) *FlashRes
 			}
 		}
 
-		bin, err := ConvertELFToESPImage(firmware, chipType, 0)
+		bin, err := ConvertELFToESPImage(firmware, chipType, 0, 0)
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to convert ELF to ESP-IDF image")
 			return &FlashResult{Success: false, Error: fmt.Errorf("ELF conversion: %w", err)}

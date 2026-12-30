@@ -13,7 +13,7 @@ import (
 func TestP4Compare(t *testing.T) {
 	elfData := readFixtureOrSkip(t, espflashReferenceELF())
 
-	out, err := ConvertELFToESPImage(elfData, chips.ChipESP32P4, 301)
+	out, err := ConvertELFToESPImage(elfData, chips.ChipESP32P4, 301, 0)
 	if err != nil {
 		t.Fatalf("convert: %v", err)
 	}

@@ -25,7 +25,7 @@ func TestConvertSizeProbe(t *testing.T) {
 	t.Logf("%s: raw=%d bytes  detect=%v", path, len(elf), DetectFileType(elf))
 
 	// full merged image (old path)
-	full, err := ConvertELFToFlashImage(elf, chips.ChipESP32C3, 0)
+	full, err := ConvertELFToFlashImage(elf, chips.ChipESP32C3, 0, 0)
 	if err == nil {
 		t.Logf("  ConvertELFToFlashImage(C3)  = %d bytes", len(full))
 	} else {
@@ -33,7 +33,7 @@ func TestConvertSizeProbe(t *testing.T) {
 	}
 
 	// app-only image (new path)
-	app, err := ConvertELFToAppImage(elf, chips.ChipESP32C3, 0)
+	app, err := ConvertELFToAppImage(elf, chips.ChipESP32C3, 0, 0)
 	if err == nil {
 		t.Logf("  ConvertELFToAppImage(C3)    = %d bytes", len(app))
 	} else {

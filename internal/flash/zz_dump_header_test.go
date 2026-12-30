@@ -10,7 +10,7 @@ import (
 
 func TestDumpEspbrewAppHeader(t *testing.T) {
 	elfData := readFixtureOrSkip(t, investigationFixture())
-	bin, err := ConvertELFToESPImage(elfData, chips.ChipESP32P4, 301)
+	bin, err := ConvertELFToESPImage(elfData, chips.ChipESP32P4, 301, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

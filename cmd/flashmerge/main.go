@@ -57,7 +57,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	img, err := flash.ConvertELFToESPImage(elf, chip, revision)
+	img, err := flash.ConvertELFToESPImage(elf, chip, revision, 0)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "convert:", err)
 		os.Exit(1)

@@ -159,38 +159,51 @@ func runEraseRemote() error {
 	progressClient, err := client.ConnectProgress(eraseResp.JobID)
 	if err != nil {
 		log.Warn().Err(err).Msg("Could not connect to progress WebSocket")
-		fmt.Printf("Job ID: %s\n", eraseResp.JobID)
-		fmt.Printf("Status: %s\n", eraseResp.Status)
-		fmt.Printf("Device: %s\n", eraseResp.DevicePath)
+		if resolveProgressMode() != ProgressJSON {
+			fmt.Printf("Job ID: %s\n", eraseResp.JobID)
+			fmt.Printf("Status: %s\n", eraseResp.Status)
+			fmt.Printf("Device: %s\n", eraseResp.DevicePath)
+		}
 		return nil
 	}
 	defer progressClient.Close()
 
-	// Stream progress
+	// Stream progress. Progress ticks go through the progress emitter (see
+	// progress.go) so they adapt to --progress / TTY / CI; the human-facing
+	// completion summary is kept for bar/lines/off modes (the feedback asks to
+	// preserve the final ✓/Error summary) and replaced by JSON events in json
+	// mode.
+	resetProgressThrottle()
 	lastProgress := -1
 	err = progressClient.Stream(func(msg cluster.ProgressMessage) {
 		switch msg.Type {
 		case "init":
-			fmt.Printf("\nJob ID: %s\n", msg.JobID)
-			fmt.Printf("Device: %s\n\n", devicePath)
-			if eraseAll {
-				fmt.Printf("Erasing entire flash...\n")
-			} else {
-				fmt.Printf("Erasing region: 0x%08x - 0x%08x\n", address, address+size)
+			if resolveProgressMode() != ProgressJSON {
+				fmt.Printf("\nJob ID: %s\n", msg.JobID)
+				fmt.Printf("Device: %s\n\n", devicePath)
+				if eraseAll {
+					fmt.Printf("Erasing entire flash...\n")
+				} else {
+					fmt.Printf("Erasing region: 0x%08x - 0x%08x\n", address, address+size)
+				}
 			}
 		case "log":
 			// S31 node's own log trace, streamed live over the WS.
 			emitNodeLog(msg.Line)
 		case "progress":
 			if msg.Progress > lastProgress {
-				displayProgressBar(msg.Progress, msg.Status)
+				progressImage("erase", devicePath, 1, 1, msg.Progress, msg.Status)
 				lastProgress = msg.Progress
 			}
 		case "complete":
-			if msg.Status == "completed" {
-				fmt.Printf("\nFlash erased successfully!\n")
-			} else {
-				fmt.Printf("\nErase failed: %s\n", msg.Error)
+			ok := msg.Status == "completed"
+			progressFlashComplete(1, ok)
+			if resolveProgressMode() != ProgressJSON {
+				if ok {
+					fmt.Printf("\nFlash erased successfully!\n")
+				} else {
+					fmt.Printf("\nErase failed: %s\n", msg.Error)
+				}
 			}
 		}
 	})

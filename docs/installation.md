@@ -52,6 +52,25 @@ export ESPBREW_LEADER=leader:8080
 espbrew cluster --role peer --node-id station-1
 ```
 
+### Progress Output
+
+- **ESPBREW_PROGRESS**: default progress-output style for `flash`/`erase`
+  (`auto`, `bar`, `lines`, `json`, or `off`). The `--progress` flag overrides it.
+  With the default `auto`, espbrew renders the animated bar on a terminal and clean
+  one-line-per-state output through a pipe, in CI, or for AI agents.
+
+```bash
+# Agents / CI: emit machine-readable progress events on stdout
+export ESPBREW_PROGRESS=json
+espbrew flash firmware.bin
+
+# Or per-invocation (the flag wins over the env var)
+espbrew flash --progress=lines firmware.bin
+```
+
+See [cli-commands.md § Progress output](cli-commands.md#progress-output) for the full
+mode table and JSON event schema.
+
 ### Usage Examples
 
 ```bash

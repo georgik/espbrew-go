@@ -91,6 +91,11 @@ func init() {
 	f.BoolVarP(&ciOpts.quiet, "quiet", "q", false, "Reduce output (implies CI-style logging)")
 	f.BoolVarP(&ciOpts.verbose, "verbose", "v", false, "Verbose output (more Debug lines, even in CI)")
 	f.StringVar(&ciOpts.logLevel, "log-level", "info", "Log level: debug, info, warn, error")
+	// Progress output style for flash/erase. "auto" (default) renders the
+	// animated bar on a TTY and clean one-line-per-state output through a pipe
+	// or in CI, so agents and CI jobs get structured logs without changing
+	// their invocation. See progress.go.
+	f.StringVar(&progressOpts.mode, "progress", ProgressAuto, "Progress output: auto, bar, lines, json, or off (default auto: bar on a TTY, lines otherwise)")
 
 	// Resolve the global log level once flags are parsed (before any command
 	// body runs) so flash/monitor/cluster all honour --ci/--quiet/--verbose.

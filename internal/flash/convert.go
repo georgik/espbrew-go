@@ -10,12 +10,37 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// validFlashSizeMB reports whether mb is one of the SPI flash sizes the image
+// format can declare (the flash_size field of the image/bootloader headers is
+// a 3-bit enum: 1MB..128MB).
+func validFlashSizeMB(mb uint32) bool {
+	switch mb {
+	case 1, 2, 4, 8, 16, 32, 64, 128:
+		return true
+	}
+	return false
+}
+
 // ConvertELFToESPImage converts an ELF file to ESP-IDF binary format with bootloader.
 //
 // revision selects the revision-aware ESP32-P4 bootloader variant (v0 for
 // rev < 3.0, v3 for rev >= 3.0); it is ignored for every other chip. A revision
 // of 0 means "unknown" and falls back to the v0 variant.
-func ConvertELFToESPImage(elfData []byte, chip chips.Chip, revision int) ([]byte, error) {
+//
+// flashSizeMB declares the target's SPI flash size in megabytes; it drives the
+// app image header's flash-config byte, the bootloader header's spi_size field
+// (which the ROM uses to seed g_rom_flashchip.chip_size) and the generated
+// partition table. 0 means "chip default" (4MB, or 16MB for the ESP32-P4
+// Function Eval Board). A non-zero value must be one of 1, 2, 4, 8, 16, 32,
+// 64, 128 MB; anything else is an error.
+//
+// The partition table is always generated FROM this size, so it can never
+// exceed the declared flash — the "partition N invalid ... exceeds flash chip
+// size" boot abort cannot happen by construction.
+func ConvertELFToESPImage(elfData []byte, chip chips.Chip, revision int, flashSizeMB uint32) ([]byte, error) {
+	if flashSizeMB != 0 && !validFlashSizeMB(flashSizeMB) {
+		return nil, fmt.Errorf("invalid flash size %dMB: supported sizes are 1, 2, 4, 8, 16, 32, 64, 128 MB", flashSizeMB)
+	}
 	// Extract entry point from ELF header (offset 24, 4 bytes, little-endian)
 	if len(elfData) < 28 {
 		return nil, fmt.Errorf("ELF file too short")
@@ -43,22 +68,30 @@ func ConvertELFToESPImage(elfData []byte, chip chips.Chip, revision int) ([]byte
 	builder.SetAppDescriptorSha256(elfSHA256)
 	log.Info().Str("sha256", fmt.Sprintf("%x", elfSHA256)).Msg("ELF SHA256 calculated")
 
-	// Set flash size based on chip type. The ESP32-P4 Function Eval Board ships
-	// with a 16MB flash chip, so its app image header must declare 16MB
-	// (flash_config 0x40) to match espflash; a 4MB declaration would make the
-	// header disagree with the board and the bootloader.
+	// Resolve the flash size the image declares. An explicit size (flashSizeMB)
+	// wins; otherwise fall back to the chip default.
 	//
-	// The ESP32-S3-BOX-3, by contrast, has only 4MB of flash. Declaring 16MB for
-	// S3 is the bug that made the S3 refuse to boot: DefaultPartitionTable sizes
-	// its factory partition to flashSize-0x10000 (capped at 0xfa0000), so a 16MB
-	// declaration produced partition 2 at offset 0x10000 / size 0xfa0000, which
-	// exceeds the 4MB chip and the bootloader aborts ("partition 2 invalid ...
-	// exceeds flash chip size 0x400000"). Keep S3 on the 4MB default so the
-	// partition table matches the board.
+	// The defaults exist because the common dev boards declare 4MB (e.g. the
+	// ESP32-S3-BOX-3) while the ESP32-P4 Function Eval Board ships 16MB. A
+	// declaration larger than the real chip is fatal: DefaultPartitionTable
+	// sizes its factory partition to flashSize-0x10000 (capped at 0xfa0000),
+	// and the ROM seeds g_rom_flashchip.chip_size from the bootloader header's
+	// spi_size field, so esp_partition_table_verify aborts the boot with
+	// "partition 2 invalid ... exceeds flash chip size". That is exactly what
+	// happened on 2MB-flash boards (e.g. the ESP32-C3-LCDkit) while the hardcoded
+	// 4MB default produced a 0x3f0000 factory partition — hence the explicit
+	// flashSizeMB parameter: callers resolve the target's real flash size
+	// (--fs flag, espbrew.toml flash_size, CONFIG_ESPTOOLPY_FLASHSIZE) and pass
+	// it here, so the table never exceeds the chip.
 	flashSize := 4 * 1024 * 1024
 	if chip == chips.ChipESP32P4 {
 		flashSize = 16 * 1024 * 1024
-		log.Info().Int("flash_size_mb", 16).Msg("Using 16MB flash size")
+	}
+	if flashSizeMB != 0 {
+		flashSize = int(flashSizeMB) * 1024 * 1024
+		log.Info().Uint32("flash_size_mb", flashSizeMB).Msg("Using explicit flash size")
+	} else {
+		log.Info().Int("flash_size_mb", flashSize/(1024*1024)).Msg("Using default flash size")
 	}
 	builder.SetFlashSize(espfmt.FlashSizeFromMB(uint32(flashSize / (1024 * 1024))))
 
@@ -178,8 +211,8 @@ type ImagePart struct {
 // blob instead of the raw ELF also sidesteps the server's upload-size guard —
 // the blob is only the flashable bytes (a few hundred KB) rather than the whole
 // ELF, which is dominated by debug info and symbol tables (several MB).
-func ConvertELFToFlashImage(elfData []byte, chip chips.Chip, revision int) ([]byte, error) {
-	multi, err := ConvertELFToESPImage(elfData, chip, revision)
+func ConvertELFToFlashImage(elfData []byte, chip chips.Chip, revision int, flashSizeMB uint32) ([]byte, error) {
+	multi, err := ConvertELFToESPImage(elfData, chip, revision, flashSizeMB)
 	if err != nil {
 		return nil, err
 	}
@@ -236,8 +269,8 @@ const appImageOffset = 0x10000
 // parts, then returns only the app part. This keeps the app image byte-for-byte
 // identical to the full-image path (same header, segments, app descriptor and
 // appended SHA256 digest) so the result boots exactly like espflash's output.
-func ConvertELFToAppImage(elfData []byte, chip chips.Chip, revision int) ([]byte, error) {
-	multi, err := ConvertELFToESPImage(elfData, chip, revision)
+func ConvertELFToAppImage(elfData []byte, chip chips.Chip, revision int, flashSizeMB uint32) ([]byte, error) {
+	multi, err := ConvertELFToESPImage(elfData, chip, revision, flashSizeMB)
 	if err != nil {
 		return nil, err
 	}
@@ -276,11 +309,17 @@ const partitionTableImageOffset = 0x8000
 // right choice for Rust no_std projects whose bootloader is not guaranteed to
 // be compatible with a generic esp-download bootloader (e.g. the ESP32-S3-BOX-3,
 // with its PSRAM and specific flash/WiFi hardware): we keep the known-good
-// bootloader but still ship a correct 4 MB partition table, so the chip boots
+// bootloader but still ship a correct partition table, so the chip boots
 // instead of aborting on a "partition 2 invalid - size 0xfa0000 exceeds flash
 // chip size 0x400000" error.
-func ConvertELFToPartitionAndAppImage(elfData []byte, chip chips.Chip, revision int) ([]byte, error) {
-	multi, err := ConvertELFToESPImage(elfData, chip, revision)
+//
+// flashSizeMB declares the target's real flash size (see ConvertELFToESPImage).
+// The partition table is generated from it, so it never exceeds the chip —
+// passing 0 falls back to the 4MB default, which boot-loops boards with smaller
+// flash (e.g. the 2MB ESP32-C3-LCDkit), hence callers must resolve the target's
+// actual size where possible.
+func ConvertELFToPartitionAndAppImage(elfData []byte, chip chips.Chip, revision int, flashSizeMB uint32) ([]byte, error) {
+	multi, err := ConvertELFToESPImage(elfData, chip, revision, flashSizeMB)
 	if err != nil {
 		return nil, err
 	}

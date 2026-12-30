@@ -62,6 +62,15 @@ type DeviceConfig struct {
 	// (--filter-tag). They mirror the tags a remote leader reports on its
 	// devices, so a network device can be addressed the same way a local one is.
 	Tags []string `mapstructure:"tags" toml:"tags"`
+	// FlashSize is the size of the board's SPI flash chip, e.g. "2MB", "4MB",
+	// "8MB", "16MB". It is used when espbrew generates a partition table or
+	// image headers for an ELF (Rust no_std projects, full-image conversion),
+	// so the generated table never exceeds the board's real flash — a table
+	// larger than the chip makes the target abort its boot with
+	// "partition N invalid ... exceeds flash chip size". Valid values: 1MB,
+	// 2MB, 4MB, 8MB, 16MB, 32MB, 64MB, 128MB. The --fs flash flag takes
+	// precedence when both are set.
+	FlashSize string `mapstructure:"flash_size" toml:"flash_size"`
 }
 
 // IsNetworkDevice reports whether the device is reachable over IP (its Endpoint
