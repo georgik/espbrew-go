@@ -17,11 +17,19 @@
 # for a while. `usb_location` is the sysfs hub location (e.g. "1-2"); `usb_port`
 # is the 1-based port on that hub the board is plugged into. Comment these two
 # lines out to disable auto sleep/wake for this board.
+#
+# Optional: `flash_size` states the board's real SPI flash size (1MB, 2MB, 4MB,
+# 8MB, 16MB, 32MB, 64MB or 128MB). espbrew uses it when generating partition
+# tables and image headers for ELF conversion, so the generated table never
+# exceeds the chip — a table larger than the flash makes the target abort its
+# boot ("partition N invalid ... exceeds flash chip size"). The --fs flash flag
+# takes precedence when both are set.
 [[devices]]
 path = "/dev/serial/by-id/usb-Espressif_USB_JTAG_serial_debug_unit_98:88:E0:D4:D2:58-if00"
 id         = "esp-98:88:E0:D4:D2:58-if00"
 alias      = "esp32-c3-lcdkit"
 chip       = "ESP32-C3"
+flash_size = "2MB"
 usb_location = "3-10"
 usb_port   = 1
 description = "ESP32-C3 LcdKit (power-managed)"

@@ -100,6 +100,7 @@ func init() {
 	flashCmd.Flags().StringVar(&flashOpts.flashMode, "fm", "keep", "Flash mode (keep, qio, qout, dio, dout)")
 	flashCmd.Flags().StringVar(&flashOpts.flashFreq, "ff", "keep", "Flash frequency (keep, 80m, 40m, 26m, 20m)")
 	flashCmd.Flags().StringVar(&flashOpts.flashSize, "fs", "keep", "Flash size for generated images: partition table + image/bootloader headers (keep, 1MB, 2MB, 4MB, 8MB, 16MB, 32MB, 64MB, 128MB). Defaults to CONFIG_ESPTOOLPY_FLASHSIZE from flash_args/sdkconfig, or the chip default (4MB) with a warning")
+	flashCmd.Flags().StringVar(&verifyImagesOpts.mode, "verify-images", "error", "Pre-flash image validation (error: fail on invalid ESP image, warn: log and flash anyway, off: skip)")
 	flashCmd.Flags().BoolVar(&flashOpts.erase, "erase", false, "Enable erase before flash (default: false)")
 	flashCmd.Flags().BoolVar(&flashOpts.eraseAll, "erase-all", false, "Erase entire flash before writing")
 	flashCmd.Flags().BoolVar(&flashOpts.noCompress, "no-compress", false, "Disable compression")
@@ -1086,6 +1087,12 @@ func runFlashRemote(args []string) error {
 	uploadData := firmwareData
 	uploadOffset := flashOpts.offset
 	flashErase := flashOpts.erase
+	// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+	// reject corrupt ESP-IDF-format artifacts before upload. ELFs (converted
+	// client-side) and other non-0xE9 inputs are skipped by the validator.
+	if err := verifyFlashImageData(firmwareData, uploadName, uploadOffset); err != nil {
+		return err
+	}
 	isELF := flashlib.DetectFileType(firmwareData) == flashlib.FileTypeELF
 	if detectedProjectType == project.ProjectTypeTinyGo {
 		// TinyGo project: the firmware is the complete image for flash offset
@@ -1625,6 +1632,11 @@ func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) er
 	resolved := make([]flashImagePayload, 0, len(images))
 	totalSize := 0
 	for _, img := range images {
+		// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+		// reject corrupt ESP-IDF-format artifacts before a flash cycle is spent.
+		if err := verifyFlashImageFile(img.path, img.name, img.offset); err != nil {
+			return err
+		}
 		payload, err := resolveFlashImage(img.path)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", img.name, err)
@@ -1741,6 +1753,13 @@ func runSingleImage(opts *flashlib.FlasherOptions, firmwarePath string) error {
 			return usageErrf("unknown preset: %s (use: bootloader, partitions, app)", flashOpts.preset)
 		}
 		log.Info().Str("preset", flashOpts.preset).Int("offset", offset).Msg("Resolved preset to offset")
+	}
+
+	// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+	// reject corrupt ESP-IDF-format artifacts before a flash cycle is spent.
+	// ELFs and other non-0xE9 inputs are skipped by the validator.
+	if err := verifyFlashImageData(data, filepath.Base(firmwarePath), offset); err != nil {
+		return err
 	}
 
 	// TinyGo projects: the firmware is the complete image for flash offset
@@ -1864,6 +1883,12 @@ func runBuildDir() error {
 		data, err := os.ReadFile(resolvedPath)
 		if err != nil {
 			return fmt.Errorf("read %s: %w", resolvedPath, err)
+		}
+
+		// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+		// every image in the flash_args plan is checked before it is flashed.
+		if err := verifyFlashImageData(data, file.Path, int(file.Offset)); err != nil {
+			return err
 		}
 
 		log.Info().
@@ -2089,6 +2114,12 @@ func runFlashRemoteMultiImage() error {
 	flashAllImages := func() error {
 		// Flash each image sequentially
 		for i, img := range images {
+			// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+			// reject corrupt ESP-IDF-format artifacts before upload.
+			if err := verifyFlashImageFile(img.path, img.name, img.offset); err != nil {
+				progressFlashError(img.name, flashAlias, err.Error())
+				return err
+			}
 			payload, err := resolveFlashImage(img.path)
 			if err != nil {
 				progressFlashError(img.name, flashAlias, err.Error())

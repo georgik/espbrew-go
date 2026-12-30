@@ -316,6 +316,30 @@ type + section addresses) or `TinyGoChipFromBin` (header chip_id) — feeding bo
 the chip-aware port selection. Without an inferable chip the flash fails loudly ("pass --chip")
 rather than flashing a wrong-format image.
 
+### Pre-flash image validation (`ValidateFlashImage`)
+
+Every image-bearing flash path validates each ESP-IDF-format artifact (magic
+`0xE9`) before upload (`internal/flash/image_validate.go`, wired in
+`cmd/espbrew/verify_images.go`): header sanity (segment count, segment headers
+and data within bounds, 16MB length limit) plus the ROM/IDF checksum — init
+`0xEF`, XOR-fold of every segment's **data** bytes (image and segment headers
+are not part of it; settled against esptool's `bin_image.py` reference
+implementation and verified against a real IDF-built image). The stored
+checksum byte sits after the image data padded to an offset ≡ 15 (mod 16).
+
+A mismatch fails the flash immediately — before any bytes are uploaded — with
+the file name, flash offset, stored vs computed checksum and a "the artifact
+is corrupt" hint. This closes the false-success family on the client side: the
+arduino-esp32 core 3.3.12 ESP32-S3 bootloader (stored `0x40`, computed `0x3f`)
+used to flash "successfully" while the target boot-looped with
+"Checksum failure. Calculated 0xNN stored 0x40" (the node's write path was
+exonerated by ROM MD5 readback — the node verifies writes, the client verifies
+inputs). Non-ESP inputs (partition tables, raw data, client-converted ELFs)
+are skipped; `--verify-images=error|warn|off` controls the behaviour. Converter
+output is guarded by unit tests asserting the validator passes on
+builder-produced and TinyGo images. See
+`wiki/validate-image-checksum-before-flash.md`.
+
 ### Flash size: the partition table never exceeds the chip
 
 The converters (`ConvertELFToESPImage`, `ConvertELFToFlashImage`,

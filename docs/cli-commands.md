@@ -150,6 +150,25 @@ see both the espbrew client output and the node's own log in one console.
   you can see the exact failure point when diagnosing a flash.
 - `--monitor` attaches the serial monitor after flashing.
 
+### Pre-flash image validation
+
+Every ESP-IDF-format image (magic `0xE9`) is validated before upload: header sanity
+(magic, segment bounds) and the ROM/IDF checksum (init `0xEF`, XOR-fold of segment data).
+A corrupt artifact — e.g. the arduino-esp32 core 3.3.12 ESP32-S3 bootloader, whose stored
+checksum disagrees with its own content — fails the flash immediately, naming the file,
+offset, stored vs computed checksum, instead of flashing "successfully" and leaving the
+target boot-looping with a ROM checksum failure.
+
+```bash
+./espbrew flash firmware.bin                      # default: fail on invalid images
+./espbrew flash --verify-images=warn firmware.bin # log a warning, flash anyway
+./espbrew flash --verify-images=off firmware.bin  # skip validation
+```
+
+`--verify-images` takes `error` (default), `warn` or `off`, and is available on both
+`flash` and `flash-batch`. Images that are not ESP-IDF-format (partition tables, raw
+data, ELFs converted client-side) carry no checksum and are skipped.
+
 ### Flash size
 
 When espbrew converts an ELF (Rust no_std projects, full-image conversion) it generates a

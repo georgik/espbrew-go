@@ -70,6 +70,10 @@ field is [espbrew-example.toml](espbrew-example.toml).
   ([simulator.md](docs/simulator.md))
 - Client mode: drive a board reachable over HTTP directly from `espbrew.toml`
   ([cli-commands.md](docs/cli-commands.md))
+- Pre-flash image validation: corrupt ESP-IDF-format artifacts (bad checksum)
+  are rejected before upload instead of flashing "successfully" into a
+  boot-loop — `--verify-images=error|warn|off`
+  ([cli-commands.md](docs/cli-commands.md#pre-flash-image-validation))
 - Agent- and CI-friendly progress output: an adaptive `--progress` mode renders
   the animated bar on a terminal and clean one-line-per-state output (or JSON
   events) through a pipe, in CI, or for AI agents — no log-flooding redraws

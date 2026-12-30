@@ -58,6 +58,7 @@ var batchOpts struct {
 
 func init() {
 	batchCmd.Flags().StringVar(&batchOpts.manifestPath, "manifest", "", "Path to a board manifest (YAML or JSON)")
+	batchCmd.Flags().StringVar(&verifyImagesOpts.mode, "verify-images", "error", "Pre-flash image validation (error: fail on invalid ESP image, warn: log and flash anyway, off: skip)")
 	batchCmd.Flags().StringVar(&batchOpts.artifactsDir, "artifacts-dir", "", "Directory of flash-files-* build artifacts to auto-map to build dirs")
 	batchCmd.Flags().StringVar(&batchOpts.artifactsLayout, "artifacts-layout", "flash-files-<example>", "Layout mapping an artifact name to a build dir; <example> is substituted")
 	batchCmd.Flags().StringVar(&batchOpts.clusterURL, "cluster", os.Getenv("ESPBREW_CLUSTER"), "Cluster URL for remote flashing")
@@ -175,6 +176,13 @@ func flashBoard(client *cluster.Client, board batchBoardConfig) boardResult {
 
 	var jobIDs []string
 	for _, img := range images {
+		// Pre-flash validation (wiki/validate-image-checksum-before-flash.md):
+		// reject corrupt ESP-IDF-format artifacts before upload.
+		if err := verifyFlashImageFile(img.path, img.name, img.offset); err != nil {
+			failOrSkip(&res, board, err)
+			return res
+		}
+
 		start := time.Now()
 		ciFlashLine(board.Alias, img.name, "flashing…")
 
