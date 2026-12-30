@@ -27,15 +27,17 @@ ESPBrew automatically detects and processes firmware file types:
 
 ### ELF File Support
 
-When flashing ELF files (Rust no_std or TinyGo ESP projects), ESPBrew:
+When flashing ELF files, ESPBrew converts them client-side into a flashable
+image — the conversion depends on the project type:
 
-1. Extracts ROM and RAM segments from the ELF
-2. Downloads appropriate bootloader for the target chip
-3. Generates default partition table
-4. Creates ESP-IDF format image with proper checksums
-5. Flashes the complete image
-
-Rust ESP and TinyGo projects flash directly, with no intermediate conversion step.
+- **ESP-IDF / generic ELF**: extracts ROM and RAM segments, downloads the
+  appropriate bootloader for the target chip, generates a default partition
+  table, creates the ESP-IDF format image and flashes the complete image.
+- **Rust no_std**: converts to the app image (or partition table + app) that
+  runs under the target's existing bootloader.
+- **TinyGo**: converts with the TinyGo-aware converter into the single boot
+  image the ROM loads directly (see § TinyGo Projects below) — no
+  bootloader, no partition table.
 
 ### Technical Implementation Notes
 
@@ -86,19 +88,33 @@ Detection requires:
 - `tinygo.org/x/*` dependencies (e.g., `tinygo.org/x/drivers`)
 - OR source files importing `"machine"` package
 
-When detected, ESPBrew automatically:
-- Converts ELF output to ESP-IDF format with bootloader
-- Injects partition table
-- Flashes complete image to device
+A TinyGo ESP32 app is a **single image flashed at offset 0x0 and loaded
+directly by the ROM** — there is no 2nd-stage bootloader and no partition
+table. ESPBrew mirrors `tinygo flash`:
+
+- The build artifact is located in the project root, `build/` (and one level
+  of nesting under it). A fresh `.bin` (output of `tinygo build -o out.bin`)
+  is preferred; an `.elf` is converted with the TinyGo-aware converter
+  (`ConvertELFToTinyGoImage`), which reproduces the `.bin` byte-for-byte.
+- The chip is inferred from the artifact (ELF machine type + linker-placed
+  section addresses, or the `.bin` header's chip_id) and used for both the
+  image conversion and chip-aware port selection on multi-board rigs.
+- The image is flashed at **0x0** as a single image — on every path (bare
+  `espbrew flash`, explicit `.bin`/`.elf` argument, multi-image flags, local
+  and cluster).
 
 ```bash
 cd tinygo-project
-tinygo build -target=esp32s3-box-3 .
-espbrew --cluster http://leader:8080 flash
-# Output: Detected tinygo project, auto-populated flash paths
+tinygo build -target=esp32c3-generic -o build/app.elf .
+espbrew flash            # detects the TinyGo project, flashes build/app.elf at 0x0
+espbrew flash build/app.elf   # explicit: converted + flashed at 0x0
+espbrew flash build/app.bin   # explicit .bin: flashed as-is at 0x0
 ```
 
-**Supported TinyGo targets:** ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2
+**Supported TinyGo targets:** ESP32, ESP32-S3, ESP32-C3, ESP32-C6, ESP32-H2,
+ESP32-P4. ESP32-C6 and ESP32-H2 share an identical memory layout and image
+format, so they are indistinguishable from the ELF alone — pass
+`--chip esp32h2` explicitly to stamp the H2 chip_id.
 
 ### Rust no_std Projects
 

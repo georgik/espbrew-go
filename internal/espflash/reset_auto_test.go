@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"go.bug.st/serial"
 )
 
 // TestIsNativeUSBJTAGClassifiesFamilies locks in which chip families are routed
@@ -40,11 +43,12 @@ func TestIsNativeUSBJTAGClassifiesFamilies(t *testing.T) {
 // not attempt 1.
 //
 // With ConnectAttempts=1 only attempt 0 runs. If the native fast path fires,
-// connectViaUSBJTAG() reopens the port once even though sync fails — so
-// closeCount must be 1. A pre-fix implementation would have used the DTR/RTS
-// bridge reset on attempt 0 and only reached the USB-JTAG path on attempt 1,
-// which with a single attempt would leave closeCount at 0 and add a whole
-// failed sync cycle before connecting (the "0% connecting" window).
+// connectViaUSBJTAG() reopens the port even though sync fails — so
+// closeCount must be at least 1 (esptool-style retries may add more closes).
+// A pre-fix implementation would have used the DTR/RTS bridge reset on
+// attempt 0 and only reached the USB-JTAG path on attempt 1, which with a
+// single attempt would leave closeCount at 0 and add a whole failed sync
+// cycle before connecting (the "0% connecting" window).
 func TestResetAutoNativeUSBConnectsOnFirstAttempt(t *testing.T) {
 	port := &recordingPort{}
 	mc := &mockConnection{
@@ -52,6 +56,17 @@ func TestResetAutoNativeUSBConnectsOnFirstAttempt(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// The fake open always fails so reopenPort() never swaps the mock conn
+	// out; the closeCount assertion below then reflects ONLY the
+	// connectViaUSBJTAG reopen attempts. Shrink the reopen budget so the
+	// retry loop does not spend seconds per attempt.
+	withFakeOpen(t, func(string, *serial.Mode) (serial.Port, error) {
+		return nil, errors.New("absent")
+	})
+	savedBudget := reopenPortBudget
+	reopenPortBudget = 20 * time.Millisecond
+	t.Cleanup(func() { reopenPortBudget = savedBudget })
 
 	f := &Flasher{
 		port:    port,
@@ -62,7 +77,7 @@ func TestResetAutoNativeUSBConnectsOnFirstAttempt(t *testing.T) {
 			ResetBridge: false,       // native USB-JTAG board
 			ChipType:    ChipESP32S3, // forced, as the leader sends it
 			FastMode:    true,        // sync failure skips the loop's reopen,
-			// so the ONLY close comes from connectViaUSBJTAG's reopenPort
+			// so the ONLY closes come from connectViaUSBJTAG's reopenPort
 			ConnectAttempts: 1, // only attempt 0 runs
 			Logger:          &captureLogger{},
 		},
@@ -72,8 +87,8 @@ func TestResetAutoNativeUSBConnectsOnFirstAttempt(t *testing.T) {
 
 	f.connect()
 
-	if port.closeCount != 1 {
-		t.Fatalf("native USB-JTAG path did not run on attempt 0: port closed %d time(s), want 1", port.closeCount)
+	if port.closeCount < 1 {
+		t.Fatalf("native USB-JTAG path did not run on attempt 0: port closed %d time(s), want >=1", port.closeCount)
 	}
 }
 

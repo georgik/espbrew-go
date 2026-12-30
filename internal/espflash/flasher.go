@@ -436,7 +436,11 @@ func New(ctx context.Context, portName string, opts *FlasherOptions) (*Flasher, 
 
 	// Connect to the bootloader
 	if err := f.connect(); err != nil {
-		f.port.Close() //nolint:errcheck
+		// Close() — not a raw port.Close() — so DTR/RTS are deasserted before
+		// the fd goes away. A connect that failed mid-reset-sequence can leave
+		// the chip held in reset; closing with asserted lines is exactly the
+		// wedge in wiki/usb-wedge-after-successful-flash.md.
+		_ = f.Close()
 		return nil, err
 	}
 
@@ -503,6 +507,13 @@ func (f *Flasher) Close() error {
 	if f.cancel != nil {
 		f.cancel()
 	}
+	// Deassert DTR/RTS before closing so the port is never closed with the
+	// chip held in reset (RTS asserted = EN LOW on UART bridges and on the
+	// USB-Serial-JTAG peripheral). Best effort: after a reset the device may
+	// be gone, and the write errors are irrelevant — Close proceeds either
+	// way. See wiki/usb-wedge-after-successful-flash.md.
+	f.port.SetDTR(false) //nolint:errcheck
+	f.port.SetRTS(false) //nolint:errcheck
 	return f.port.Close()
 }
 
@@ -512,14 +523,23 @@ func (f *Flasher) FlushInput() {
 	f.conn.flushInput()
 }
 
+// reopenPortBudget caps how long reopenPort keeps retrying the open after a
+// USB re-enumeration. It is a var so tests can shrink it.
+var reopenPortBudget = 3 * time.Second
+
+// usbJTAGResetAttempts is how many times connectViaUSBJTAG re-runs the whole
+// USB-JTAG reset sequence before giving up (esptool's ResetStrategy uses a
+// similar bounded retry loop).
+const usbJTAGResetAttempts = 3
+
 // reopenPort closes and reopens the serial port after a USB device
 // re-enumeration. TinyUSB CDC devices may briefly disappear during reset.
 func (f *Flasher) reopenPort() error {
 	f.port.Close() //nolint:errcheck
 
 	var lastErr error
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
+	deadline := time.Now().Add(reopenPortBudget)
+	for {
 		// Check for context cancellation
 		select {
 		case <-f.ctx.Done():
@@ -527,8 +547,11 @@ func (f *Flasher) reopenPort() error {
 		default:
 		}
 
-		time.Sleep(500 * time.Millisecond)
-		port, err := serialheal.Open(f.portStr, &serial.Mode{
+		// Always attempt the open at least once, even when the budget is
+		// already exhausted, so a device that re-enumerated quickly is picked
+		// up without waiting for the next 500ms tick.
+		open := openPortFn
+		port, err := open(f.portStr, &serial.Mode{
 			BaudRate: f.opts.BaudRate,
 			Parity:   serial.NoParity,
 			DataBits: 8,
@@ -549,6 +572,10 @@ func (f *Flasher) reopenPort() error {
 			return nil
 		}
 		lastErr = err
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	return fmt.Errorf("reopen port %s: %w", f.portStr, lastErr)
 }
@@ -561,28 +588,68 @@ func (f *Flasher) reopenPort() error {
 // disconnected cdc_acm fd can block for several seconds on Linux.
 // After a short timeout we close the old port (which unblocks the
 // goroutine) and wait for the device to re-enumerate.
+//
+// The whole sequence is retried up to usbJTAGResetAttempts times, mirroring
+// esptool's ResetStrategy: when a line write fails (the device re-enumerated
+// mid-sequence) or the chip never answers sync, the final "EN released" write
+// may have been lost, leaving the chip held in reset while the USB-Serial-JTAG
+// controller keeps enumerating — the wedge in
+// wiki/usb-wedge-after-successful-flash.md. Re-running the sequence on the
+// reopened port is what makes the release write land. Retries are bounded by
+// the connect-phase deadline (connectTimeout, 20s) like every other reset
+// attempt.
 func (f *Flasher) connectViaUSBJTAG() bool {
-	done := make(chan struct{})
-	go func() {
-		usbJTAGSerialReset(f.port)
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(500 * time.Millisecond):
-		// Reset likely triggered but post-disconnect ioctls are blocking.
-		// reopenPort will close the fd, unblocking the goroutine.
-	}
-	if err := f.reopenPort(); err != nil {
-		return false
-	}
-	f.conn.flushInput()
-	for range 5 {
-		_, err := f.conn.sync()
-		if err == nil {
-			return true
+	for attempt := 1; attempt <= usbJTAGResetAttempts; attempt++ {
+		// Hang budget check: a board that never enters download mode must
+		// fail within connectTimeout, not burn every retry.
+		if !f.connectDeadline.IsZero() && !time.Now().Before(f.connectDeadline) {
+			f.logf("Warning: USB-JTAG reset retries exhausted the connect budget")
+			return false
 		}
-		time.Sleep(50 * time.Millisecond)
+		// Caller cancellation (e.g. the port probe's short context) must stop
+		// the retry loop too — otherwise an abandoned board keeps receiving
+		// reset/re-enumeration cycles for the full connect budget.
+		select {
+		case <-f.ctx.Done():
+			return false
+		default:
+		}
+
+		var seqErr error
+		done := make(chan error, 1)
+		go func() { done <- usbJTAGSerialReset(f.port) }()
+		select {
+		case seqErr = <-done:
+		case <-time.After(500 * time.Millisecond):
+			// Reset likely triggered but post-disconnect ioctls are blocking.
+			// reopenPort will close the fd, unblocking the goroutine.
+		}
+
+		if err := f.reopenPort(); err != nil {
+			f.logf("Warning: USB-JTAG reset attempt %d/%d: reopen failed: %v", attempt, usbJTAGResetAttempts, err)
+			time.Sleep(300 * time.Millisecond)
+			continue
+		}
+
+		if seqErr != nil {
+			// A line write failed: the device re-enumerated mid-sequence, so
+			// the chip may still be held in reset. The reopened port is a
+			// fresh instance — retry the sequence so the release write lands.
+			f.logf("Warning: USB-JTAG reset attempt %d/%d: line write failed (%v); retrying on the reopened port", attempt, usbJTAGResetAttempts, seqErr)
+		}
+
+		f.conn.flushInput()
+		for range 5 {
+			if _, err := f.conn.sync(); err == nil {
+				return true
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+
+		// Chip did not answer sync. Either it never entered download mode or
+		// it is held in reset from a lost release write; re-run the sequence
+		// on the (already reopened) port on the next attempt.
+		f.logf("Warning: USB-JTAG reset attempt %d/%d: chip did not enter bootloader", attempt, usbJTAGResetAttempts)
 	}
 	return false
 }
@@ -1728,11 +1795,56 @@ func (f *Flasher) Reset() {
 	// CMD_FLASH_BEGIN after a compressed download may interfere with
 	// the flash controller state at offset 0.
 	if f.usesUSB {
-		hardResetUSB(f.port)
-	} else {
-		hardReset(f.port, false)
+		f.hardResetUSBResilient()
+	} else if err := hardReset(f.port, false); err != nil {
+		f.logf("Warning: hard reset write failed: %v", err)
 	}
 	f.logf("Device reset.")
+}
+
+// hardResetUSBResilient performs the post-flash hard reset for USB-Serial-JTAG
+// boards with esptool's retry-on-disconnect discipline.
+//
+// flashEnd(true) reboots the chip, which re-enumerates USB: the fd held here
+// is stale, and the re-enumerated device reuses the same /dev node. A reset
+// sequence whose final "EN released" write is lost in that window leaves the
+// chip held in reset (RTS asserted) while the USB-Serial-JTAG controller —
+// which the S3 TRM says is unaffected by SRST — keeps the device enumerated:
+// the port opens but never delivers data, esptool gets no ROM greeting, and
+// only a physical replug recovers it (wiki/usb-wedge-after-successful-flash.md).
+// esptool avoids this by reopening the port and retrying the sequence (up to
+// three times) whenever a write fails; do the same, and settle for esptool's
+// post_release_delay (200 ms) after the release write lands.
+func (f *Flasher) hardResetUSBResilient() {
+	for attempt := 1; attempt <= 3; attempt++ {
+		err := hardResetUSB(f.port)
+		if err == nil {
+			// esptool hard_reset(post_release_delay=0.2) for USB-peripheral
+			// chips: give the device time to re-enumerate/boot before the
+			// caller touches it again.
+			time.Sleep(200 * time.Millisecond)
+			return
+		}
+		f.logf("Warning: USB hard reset write failed (attempt %d/3): %v", attempt, err)
+
+		// The device re-enumerated: close the stale fd, wait for the new
+		// instance, and retry the sequence on a fresh port so the final
+		// "EN released" write actually lands.
+		f.port.Close() //nolint:errcheck
+		time.Sleep(300 * time.Millisecond)
+		port, err := openPortFn(f.portStr, &serial.Mode{
+			BaudRate: f.opts.BaudRate,
+			Parity:   serial.NoParity,
+			DataBits: 8,
+			StopBits: serial.OneStopBit,
+		})
+		if err != nil {
+			f.logf("Warning: port reopen after reset failed: %v", err)
+			continue
+		}
+		f.port = port
+	}
+	f.logf("Warning: could not complete the USB hard reset; if the board stays silent, reconnect it")
 }
 
 // attachFlash attaches the SPI flash and configures parameters.

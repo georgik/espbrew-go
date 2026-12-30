@@ -1,9 +1,11 @@
 package project
 
 import (
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -463,4 +465,89 @@ require github.com/gorilla/mux v1.8.0`,
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// tinyGoImageFixture builds a minimal ESP boot image header (magic 0xE9,
+// chip_id at bytes 12..14) so the .bin candidate passes isTinyGoImageFile.
+func tinyGoImageFixture(t *testing.T, chipID uint16) []byte {
+	t.Helper()
+	data := make([]byte, 64)
+	data[0] = 0xE9
+	data[1] = 1 // segment count
+	data[2] = 2 // spi_mode DIO
+	data[3] = 0x1f
+	binary.LittleEndian.PutUint16(data[12:14], chipID)
+	data[23] = 1 // hash_appended
+	return data
+}
+
+func TestTinyGoDetector_GetArtifacts_BuildSubdir(t *testing.T) {
+	t.Run("finds ELF in build/ subdir", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module my-project\n"), 0644)
+		os.MkdirAll(filepath.Join(tmpDir, "build"), 0755)
+		elf := append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 100)...)
+		os.WriteFile(filepath.Join(tmpDir, "build", "app.elf"), elf, 0755)
+
+		detector := &TinyGoDetector{}
+		artifacts, err := detector.GetArtifacts(tmpDir)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmpDir, "build", "app.elf"), artifacts.App)
+	})
+
+	t.Run("prefers fresh .bin over .elf sibling", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module my-project\n"), 0644)
+		os.MkdirAll(filepath.Join(tmpDir, "build"), 0755)
+		elf := append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 100)...)
+		os.WriteFile(filepath.Join(tmpDir, "build", "app.elf"), elf, 0755)
+		os.WriteFile(filepath.Join(tmpDir, "build", "app.bin"), tinyGoImageFixture(t, 5), 0644)
+
+		detector := &TinyGoDetector{}
+		artifacts, err := detector.GetArtifacts(tmpDir)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmpDir, "build", "app.bin"), artifacts.App)
+	})
+
+	t.Run("stale .bin loses to newer .elf", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module my-project\n"), 0644)
+		elf := append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 100)...)
+		os.WriteFile(filepath.Join(tmpDir, "app.elf"), elf, 0755)
+		os.WriteFile(filepath.Join(tmpDir, "app.bin"), tinyGoImageFixture(t, 5), 0644)
+		// Make the .bin older than the .elf.
+		past := time.Now().Add(-time.Hour)
+		os.Chtimes(filepath.Join(tmpDir, "app.bin"), past, past)
+
+		detector := &TinyGoDetector{}
+		artifacts, err := detector.GetArtifacts(tmpDir)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmpDir, "app.elf"), artifacts.App)
+	})
+
+	t.Run("rejects .bin without TinyGo image magic", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module my-project\n"), 0644)
+		os.WriteFile(filepath.Join(tmpDir, "random.bin"), []byte("not an image"), 0644)
+		elf := append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 100)...)
+		os.WriteFile(filepath.Join(tmpDir, "app.elf"), elf, 0755)
+
+		detector := &TinyGoDetector{}
+		artifacts, err := detector.GetArtifacts(tmpDir)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmpDir, "app.elf"), artifacts.App)
+	})
+
+	t.Run("module-name match wins over other candidates", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		os.WriteFile(filepath.Join(tmpDir, "go.mod"), []byte("module my-project\n"), 0644)
+		elf := append([]byte{0x7F, 'E', 'L', 'F'}, make([]byte, 100)...)
+		os.WriteFile(filepath.Join(tmpDir, "other.elf"), elf, 0755)
+		os.WriteFile(filepath.Join(tmpDir, "my-project.elf"), elf, 0755)
+
+		detector := &TinyGoDetector{}
+		artifacts, err := detector.GetArtifacts(tmpDir)
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(tmpDir, "my-project.elf"), artifacts.App)
+	})
 }

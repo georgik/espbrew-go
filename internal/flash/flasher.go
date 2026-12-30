@@ -354,6 +354,117 @@ func (f *Flasher) Flash(ctx context.Context, req *FlashRequest) *FlashResult {
 	}
 }
 
+// FlashPart is one image to write at a given flash offset.
+type FlashPart struct {
+	Name   string
+	Data   []byte
+	Offset int
+}
+
+// FlashPartsRequest carries a multi-image flash plan (e.g. the images and
+// offsets parsed from an ESP-IDF build's flash_args).
+type FlashPartsRequest struct {
+	Port     string
+	Parts    []FlashPart
+	Progress chan int // optional; overall 0-100 progress across all parts
+	Chip     chips.Chip
+}
+
+// FlashParts writes every part in a SINGLE session: one connect, one
+// attach/baud-rate sequence, all parts, one reset at the end.
+//
+// This mirrors esptool's write_flash flow. The previous per-image sessions
+// (one connect + flash + chip-reset per image) re-enumerated USB three times
+// per flash on native USB-Serial-JTAG boards, and the races in those windows
+// are what wedge the console (wiki/usb-wedge-after-successful-flash.md) or
+// lose the next image's bootloader sync.
+func (f *Flasher) FlashParts(ctx context.Context, req *FlashPartsRequest) *FlashResult {
+	if len(req.Parts) == 0 {
+		return &FlashResult{Success: false, Error: fmt.Errorf("no parts to flash")}
+	}
+
+	// Virtual devices: the file backend has no USB re-enumeration concerns;
+	// keep the simple per-image path there.
+	if virtual.IsVirtualPath(req.Port) {
+		total := 0
+		for _, p := range req.Parts {
+			res := f.Flash(ctx, &FlashRequest{
+				Port:     req.Port,
+				Firmware: p.Data,
+				Offset:   p.Offset,
+				Chip:     req.Chip,
+			})
+			if !res.Success {
+				return res
+			}
+			total += res.Bytes
+		}
+		return &FlashResult{Success: true, Bytes: total}
+	}
+
+	port, err := resolveDevicePathWithRetry(ctx, req.Port, maxResolveTimeout)
+	if err != nil {
+		return &FlashResult{Success: false, Error: fmt.Errorf("resolve device path: %w", err)}
+	}
+
+	espOpts := espflash.DefaultOptions()
+	espOpts.BaudRate = f.opts.BaudRate
+	espOpts.FlashBaudRate = f.opts.FlashBaudRate
+	espOpts.Compress = f.opts.Compress
+	espOpts.Erase = f.opts.Erase
+	espOpts.Logger = &flashLogger{port: port}
+	// Disable FastMode for USB CDC ports - they re-enumerate after reset
+	espOpts.FastMode = f.opts.FastMode && !isUSBPort(port)
+	espOpts.SkipUnchanged = f.opts.SkipUnchanged
+	// CH340/CH9102/CP210x boards are USB-UART bridges (no native
+	// USB-JTAG): force the DTR/RTS bootloader reset and skip the dead
+	// USB-JTAG path. Detected from the board's USB vendor id.
+	espOpts.ResetBridge = detectBridgeBoard(port)
+	espOpts.ResetMode = f.opts.ResetMode
+	espOpts.ChipType = espflashChipType(req.Chip)
+
+	log.Debug().Str("port", port).Int("parts", len(req.Parts)).Msg("Creating flasher: single-session multi-image flash")
+	flasher, err := espflash.New(ctx, port, espOpts)
+	if err != nil {
+		log.Error().Err(err).Str("port", port).Msg("Failed to create flasher")
+		return &FlashResult{Success: false, Error: err}
+	}
+	defer func() { _ = flasher.Close() }()
+
+	log.Info().Str("port", port).Str("chip", flasher.ChipName()).Int("parts", len(req.Parts)).Msg("Single-session flash")
+
+	parts := make([]espflash.ImagePart, 0, len(req.Parts))
+	totalBytes := 0
+	for _, p := range req.Parts {
+		parts = append(parts, espflash.ImagePart{Data: p.Data, Offset: uint32(p.Offset)})
+		totalBytes += len(p.Data)
+	}
+
+	var progressFunc espflash.ProgressFunc
+	if req.Progress != nil {
+		progressFunc = func(current, total int) {
+			pct := 0
+			if total > 0 {
+				pct = current * 100 / total
+			}
+			select {
+			case req.Progress <- pct:
+			default:
+			}
+		}
+	}
+
+	if err := flasher.FlashImages(parts, progressFunc); err != nil {
+		log.Error().Err(err).Msg("Flash write failed")
+		return &FlashResult{Success: false, Error: err}
+	}
+
+	flasher.Reset()
+
+	log.Info().Int("bytes", totalBytes).Msg("Flash complete")
+	return &FlashResult{Success: true, Bytes: totalBytes}
+}
+
 // flashVirtual flashes to a virtual device (file backend)
 func (f *Flasher) flashVirtual(ctx context.Context, req *FlashRequest) *FlashResult {
 	chip := virtual.ChipFromVirtualPath(req.Port)
@@ -697,6 +808,13 @@ func (f *Flasher) eraseVirtual(ctx context.Context, req *EraseRequest) *EraseRes
 		Bytes:   eraseSize,
 	}
 }
+
+// EspflashChipType maps a chips.Chip onto the espflash.ChipType used to
+// select the bootloader reset strategy. Exported for the CLI's chip-aware
+// port probing: forcing the project chip on a probe connection routes native
+// USB-JTAG families straight to the peripheral reset and makes finishConnect
+// verify the port's actual identity.
+func EspflashChipType(c chips.Chip) espflash.ChipType { return espflashChipType(c) }
 
 // espflashChipType maps a chips.Chip onto the espflash.ChipType used to
 // select the bootloader reset strategy. It returns espflash.ChipAuto for

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/georgik/espbrew-go/internal/chips"
 	"github.com/georgik/espbrew-go/internal/device"
 	"github.com/georgik/espbrew-go/internal/espflash"
+	flashlib "github.com/georgik/espbrew-go/internal/flash"
 	"github.com/rs/zerolog/log"
 )
 
@@ -30,7 +32,9 @@ func findESPDeviceForChip(chip chips.Chip) (string, error) {
 	scanner := device.NewScanner()
 	espPorts, espErr := scanner.ScanESP()
 	if espErr == nil && len(espPorts) > 0 {
-		return selectESPDevice(espPorts, chip, probePortChip)
+		return selectESPDevice(espPorts, chip, func(p string) (chips.Chip, error) {
+			return probePortChip(p, chip)
+		})
 	}
 
 	// Nothing matched. List what the scanner actually saw so the error is
@@ -92,18 +96,34 @@ func selectESPDevice(ports []device.DeviceInfo, chip chips.Chip, probe func(stri
 // UART-bridge board answers to DTR/RTS, a native USB-JTAG board to the
 // peripheral reset). The whole probe is capped well under the 20 s operation
 // budget so a dead board cannot stall device selection.
-func probePortChip(port string) (chips.Chip, error) {
+//
+// When the project chip is known (chip != 0) it is forced onto the probe
+// connection: native USB-JTAG families are then routed straight to the
+// peripheral reset on the first attempt (no wasted bridge-reset dance that
+// leaves the board mid-re-enumeration), and finishConnect verifies the port's
+// actual identity — a different board fails fast as a chip mismatch instead
+// of being probed with both reset strategies.
+func probePortChip(port string, chip chips.Chip) (chips.Chip, error) {
 	var lastErr error
 	for _, mode := range []espflash.ResetMode{espflash.ResetAuto, espflash.ResetUSBJTAG} {
 		opts := espflash.DefaultOptions()
 		opts.ResetMode = mode
 		opts.ConnectAttempts = 2
 		opts.OpenTimeout = 3 * time.Second
+		if chip != 0 {
+			opts.ChipType = flashlib.EspflashChipType(chip)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		f, err := espflash.New(ctx, port, opts)
 		if err != nil {
 			cancel()
 			lastErr = err
+			var mismatch *espflash.ChipMismatchError
+			if errors.As(err, &mismatch) {
+				// The port answered — it is just a different board. Retrying
+				// with the other reset strategy cannot change that.
+				return 0, err
+			}
 			continue
 		}
 		name := f.ChipName()
@@ -112,11 +132,20 @@ func probePortChip(port string) (chips.Chip, error) {
 		f.Reset()
 		_ = f.Close()
 		cancel()
-		chip, ok := chips.ParseChip(name)
+		// Settle delay: the probe's reset toggles EN through the USB-Serial-JTAG
+		// controller, which can make the device re-enumerate. Give macOS time
+		// to finish that before the caller (the flash) opens the port again —
+		// opening inside the re-enumeration window attaches to a dying instance
+		// and the device then fails every USB transaction (kernel log:
+		// 0xe00002ed transaction errors on all endpoints), which wedges the
+		// board until a physical replug. Observed intermittently on the
+		// ESP-IDF VoCat bench (wiki/usb-wedge-after-successful-flash.md).
+		time.Sleep(300 * time.Millisecond)
+		chipName, ok := chips.ParseChip(name)
 		if !ok {
 			return 0, fmt.Errorf("port %s answered as unknown chip %q", port, name)
 		}
-		return chip, nil
+		return chipName, nil
 	}
 	return 0, fmt.Errorf("port %s did not answer: %w", port, lastErr)
 }

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"go.bug.st/serial"
 )
 
 // TestResetBridgeForcesDTRRTSResetSkipsUSBJS verifies the ResetBridge path that
@@ -100,6 +103,15 @@ func TestResetBridgeOffStillTriesUSBJS(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+
+	// Fake open always fails so reopenPort() never swaps the mock conn out;
+	// shrink the reopen budget so the USB-JTAG retry loop stays fast.
+	withFakeOpen(t, func(string, *serial.Mode) (serial.Port, error) {
+		return nil, errors.New("absent")
+	})
+	savedBudget := reopenPortBudget
+	reopenPortBudget = 20 * time.Millisecond
+	t.Cleanup(func() { reopenPortBudget = savedBudget })
 
 	f := &Flasher{
 		port: port,

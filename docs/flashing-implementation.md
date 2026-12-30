@@ -273,8 +273,48 @@ guard. The client, however, knows the project type and chip, so it does the conv
    absolute offsets), with the target region **erased first** (`erase: true`).
 
 Multi-image flashes (`--bootloader … --partitions … --app …`) convert each part the same way and
-upload them individually. **Hash-based flash optimization is skipped for converted ELFs** because
-it compares raw on-flash bytes, which differ from the source ELF after conversion.
+upload them **in a single session**: one connect, one attach/baud sequence, every image written
+back-to-back, one reset at the end — the esptool `write_flash` flow (`Flasher.FlashParts` in
+`internal/flash/flasher.go`). Per-image sessions used to re-enumerate USB between images, and the
+races in those windows could wedge the USB-Serial-JTAG console or lose the next image's bootloader
+sync (`wiki/usb-wedge-after-successful-flash.md`). **Hash-based flash optimization is skipped for
+converted ELFs** because it compares raw on-flash bytes, which differ from the source ELF after
+conversion.
+
+### TinyGo Projects: single image at 0x0 (`ConvertELFToTinyGoImage`)
+
+A TinyGo ESP32 app is **not** an ESP-IDF split-layout app: it is a single image flashed at
+offset **0x0** and loaded directly by the ROM — no 2nd-stage bootloader, no partition table.
+Flashing it through the split-layout conversion (as older espbrew did) leaves the board
+boot-looping (`wiki/tinygo-flash-path.md`).
+
+`internal/flash/tinygo.go`'s `ConvertELFToTinyGoImage` replicates TinyGo's own image builder
+(`tinygo-org/tinygo` `builder/esp.go`) step for step, so its output is **byte-identical** to
+`tinygo build -o out.bin` (verified against TinyGo 0.45.0 for ESP32-C3 and ESP32-S3; the tests
+use synthetic in-code ELFs plus an opt-in `ESPBREW_TINYGO_GROUNDTRUTH=1` test that regenerates
+real TinyGo output in a temp directory — no binary fixtures in version control):
+
+1. Every `SHT_PROGBITS` + `SHF_ALLOC` **section** (not PT_LOAD segment) becomes a segment, data
+   padded to 4 bytes, sorted by address.
+2. Sections inside the chip's flash-mapped windows are flash segments; the rest are RAM segments
+   the ROM loads. Windows differ per chip (e.g. C3: DROM `0x3C000000–0x3C800000`, IROM
+   `0x42000000–0x42800000`; S3's DROM window stops at `0x3D000000` because the upper half is PSRAM).
+3. On ESP32/ESP32-S3 the startup code reads `_drom_flash_addr` / `_irom_flash_addr` +
+   `_drom_flash_addr` symbols to program the cache MMU; the converter **patches those symbols in
+   the RAM segments before the checksum/hash are computed** (a small ELF symbol-table parser).
+4. Image layout: 24-byte header (magic `0xE9`, RAM-segment count, DIO mode, flash size/freq,
+   entry, chip_id, `hash_appended=1`) → RAM segments (8-byte load-address header + data) → pad to
+   one byte short of a 16-byte boundary → XOR checksum (`0xEF` init) → SHA256 of everything
+   before it → flash segments at chip-specific offsets (C3: `addr & 0x7FFFFF`, 1:1; S3:
+   64 KB-page-aligned, no excessive padding; C6/H2: `addr - 0x42000000`; P4:
+   `addr - 0x40000000 - 0x2000`; ESP32: DROM then IROM at page-aligned offsets).
+
+The flash path branches on the detected project type (`ProjectTypeTinyGo`): ELF artifacts are
+converted with this converter and flashed at **0x0**; `.bin` artifacts (already the exact image)
+pass through unchanged. The chip is inferred from the artifact — `DetectTinyGoChip` (ELF machine
+type + section addresses) or `TinyGoChipFromBin` (header chip_id) — feeding both the converter and
+the chip-aware port selection. Without an inferable chip the flash fails loudly ("pass --chip")
+rather than flashing a wrong-format image.
 
 ### Single-attempt mode
 

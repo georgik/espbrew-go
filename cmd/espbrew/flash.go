@@ -154,6 +154,14 @@ var detectedFlashFiles []project.FlashFile
 // the flasher falls back to its default behavior.
 var detectedChip chips.Chip
 
+// detectedProjectType holds the project type discovered during autodetection
+// (bare `espbrew flash`) or, for explicit firmware arguments, via a lightweight
+// type-only detection of the working directory. The TinyGo flash path branches
+// on it: a TinyGo app is a single image flashed at 0x0 (no bootloader, no
+// partition table), converted with the TinyGo-aware converter when the
+// artifact is an ELF.
+var detectedProjectType project.ProjectType
+
 // detectedRustPartAndApp is set during project autodetection when the discovered
 // project is a Rust no_std ESP project (esp-hal). Such projects ship a single
 // standalone app ELF that runs under the target's *existing* 2nd-stage
@@ -316,11 +324,19 @@ func runFlashDryRun(args []string) error {
 			printed = true
 		}
 		if flashOpts.app != "" {
-			fmt.Printf("  (preset)  %s\n", flashOpts.app)
+			if detectedProjectType == project.ProjectTypeTinyGo {
+				fmt.Printf("  0x00000  %s (TinyGo single image)\n", flashOpts.app)
+			} else {
+				fmt.Printf("  (preset)  %s\n", flashOpts.app)
+			}
 			printed = true
 		}
 		for _, a := range args {
-			fmt.Printf("  (preset)  %s\n", a)
+			if detectedProjectType == project.ProjectTypeTinyGo {
+				fmt.Printf("  0x00000  %s (TinyGo single image)\n", a)
+			} else {
+				fmt.Printf("  (preset)  %s\n", a)
+			}
 			printed = true
 		}
 	}
@@ -329,6 +345,9 @@ func runFlashDryRun(args []string) error {
 	}
 	if detectedRustPartAndApp {
 		fmt.Println("Note:      Rust no_std project — partition table + app only, existing bootloader kept")
+	}
+	if detectedProjectType == project.ProjectTypeTinyGo {
+		fmt.Println("Note:      TinyGo project — single image at 0x0, ROM-loaded (no bootloader/partition table)")
 	}
 	return nil
 }
@@ -420,8 +439,14 @@ func runFlashFromConfig(args []string) error {
 // multi-image path can flash each image at its real partition offset.
 func detectAndPopulate(args []string) {
 	if flashOpts.noDetect ||
-		len(args) > 0 ||
 		flashOpts.buildDir != "" {
+		return
+	}
+	if len(args) > 0 {
+		// Explicit firmware path: there are no artifacts to populate, but
+		// the project type still matters — a TinyGo artifact is the complete
+		// image for flash offset 0x0, not an app image at the preset offset.
+		detectProjectTypeForExplicitArgs(args)
 		return
 	}
 	// NOTE: explicit --bootloader/--partitions/--app do NOT disable detection.
@@ -439,6 +464,7 @@ func detectAndPopulate(args []string) {
 	if projType == project.ProjectTypeNone {
 		return
 	}
+	detectedProjectType = projType
 	log.Info().Str("type", string(projType)).Str("dir", cwd).Msg("Auto-detected project")
 
 	// Rust no_std projects are standalone app images (like `espflash flash`
@@ -491,6 +517,19 @@ func detectAndPopulate(args []string) {
 		flashOpts.app = artifacts.App
 		log.Info().Str("app", artifacts.App).Msg("Auto-populated app from detected project")
 	}
+
+	// TinyGo projects: infer the chip from the build artifact so the
+	// TinyGo-aware converter and the chip-aware port selection both know
+	// the target. An ELF carries the chip in its machine type and
+	// linker-placed section addresses; a .bin in its image-header chip_id.
+	if projType == project.ProjectTypeTinyGo && flashOpts.chip == "auto" && detectedChip == 0 {
+		if chip := detectChipFromTinyGoArtifact(flashOpts.app); chip != 0 {
+			detectedChip = chip
+			log.Info().Str("chip", chip.String()).Msg("Auto-detected chip from TinyGo artifact")
+		} else {
+			log.Warn().Msg("Could not infer chip from TinyGo artifact; pass --chip to disambiguate on a multi-board rig")
+		}
+	}
 	if flashOpts.bootloader == "" && artifacts.Bootloader != "" {
 		flashOpts.bootloader = artifacts.Bootloader
 	}
@@ -530,6 +569,57 @@ func detectAndPopulate(args []string) {
 // Cargo.toml (e.g. "esp32c3"); that is the authoritative signal and avoids
 // flashing a C3 binary as an S3 (or vice-versa). It returns 0 when the chip
 // cannot be determined, letting the flasher fall back to its default.
+// detectProjectTypeForExplicitArgs records the working directory's project
+// type when the user passed an explicit firmware path (detectAndPopulate
+// returns early in that case, so the full autodetection never runs). Only
+// the type is detected — no artifacts are populated. For TinyGo projects the
+// chip is also inferred from the explicit artifact itself (ELF machine type /
+// .bin header chip_id): without it the flasher runs ChipAuto + ResetAuto,
+// whose bridge-reset dance a native USB-JTAG board does not answer, and
+// chip-aware port selection cannot pick the right board on a multi-board rig.
+func detectProjectTypeForExplicitArgs(args []string) {
+	if flashOpts.noDetect || detectedProjectType != project.ProjectTypeNone {
+		return
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	projType, _ := projectRegistry.Detect(cwd)
+	detectedProjectType = projType
+	if projType != project.ProjectTypeTinyGo {
+		return
+	}
+	log.Info().Msg("Working directory is a TinyGo project: firmware will be flashed as a single image at 0x0")
+	if flashOpts.chip == "auto" && detectedChip == 0 && len(args) > 0 {
+		if chip := detectChipFromTinyGoArtifact(args[0]); chip != 0 {
+			detectedChip = chip
+			log.Info().Str("chip", chip.String()).Msg("Auto-detected chip from TinyGo artifact")
+		}
+	}
+}
+
+// detectChipFromTinyGoArtifact infers the chip from a TinyGo build artifact:
+// an ELF via its machine type and linker-placed section addresses, a .bin
+// via the chip_id field of its image header. Returns 0 when the chip cannot
+// be determined (missing artifact, or not a TinyGo output).
+func detectChipFromTinyGoArtifact(path string) chips.Chip {
+	if path == "" {
+		return 0
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	if flashlib.DetectFileType(data) == flashlib.FileTypeELF {
+		if chip, err := flashlib.DetectTinyGoChip(data); err == nil {
+			return chip
+		}
+		return 0
+	}
+	return flashlib.TinyGoChipFromBin(data)
+}
+
 // detectChipFromIDFProject reads CONFIG_IDF_TARGET from an ESP-IDF project's
 // sdkconfig (falling back to sdkconfig.defaults) and maps it to a chips.Chip.
 // sdkconfig lines look like CONFIG_IDF_TARGET="esp32c3"; the value is quoted
@@ -727,6 +817,35 @@ func resolveFlashImage(path string) (flashImagePayload, error) {
 		return payload, nil
 	}
 	chip := resolveFlashChip()
+	// TinyGo projects: the app is a single image flashed at 0x0 and loaded
+	// directly by the ROM — no bootloader, no partition table. Convert with
+	// the TinyGo-aware converter, which reproduces `tinygo build -o out.bin`
+	// byte-for-byte (wiki/tinygo-flash-path.md).
+	if detectedProjectType == project.ProjectTypeTinyGo {
+		if chip == 0 {
+			if detected, err := flashlib.DetectTinyGoChip(data); err == nil {
+				chip = detected
+			}
+		}
+		if chip == 0 {
+			return flashImagePayload{}, fmt.Errorf("TinyGo project: cannot determine the target chip from %s; pass --chip (esp32c3, esp32s3, ...)", filepath.Base(path))
+		}
+		converted, err := flashlib.ConvertELFToTinyGoImage(data, chip)
+		if err != nil {
+			return flashImagePayload{}, fmt.Errorf("convert %s to TinyGo image: %w", filepath.Base(path), err)
+		}
+		payload.data = converted
+		payload.name = strings.TrimSuffix(payload.name, filepath.Ext(payload.name)) + ".bin"
+		payload.offset = 0 // single image at 0x0, mirroring `tinygo flash`
+		payload.erase = true
+		payload.converted = true
+		log.Info().
+			Int("original_bytes", len(data)).
+			Int("converted_bytes", len(converted)).
+			Str("chip", chip.String()).
+			Msg("Converted TinyGo ELF to boot image")
+		return payload, nil
+	}
 	if chip == 0 {
 		// The spi-slave only relays to a C3, so default to C3 when the project
 		// could not be auto-detected. Chip revision is irrelevant for C3.
@@ -829,7 +948,35 @@ func runFlashRemote(args []string) error {
 	uploadOffset := flashOpts.offset
 	flashErase := flashOpts.erase
 	isELF := flashlib.DetectFileType(firmwareData) == flashlib.FileTypeELF
-	if isELF {
+	if detectedProjectType == project.ProjectTypeTinyGo {
+		// TinyGo project: the firmware is the complete image for flash offset
+		// 0x0 — the ROM loads it directly, no bootloader or partition table —
+		// mirroring `tinygo flash` (wiki/tinygo-flash-path.md).
+		uploadOffset = 0
+		if isELF {
+			chip := resolveFlashChip()
+			if chip == 0 {
+				if detected, derr := flashlib.DetectTinyGoChip(firmwareData); derr == nil {
+					chip = detected
+				}
+			}
+			if chip == 0 {
+				return fmt.Errorf("TinyGo project: cannot determine the target chip from %s; pass --chip (esp32c3, esp32s3, ...)", uploadName)
+			}
+			converted, cerr := flashlib.ConvertELFToTinyGoImage(firmwareData, chip)
+			if cerr != nil {
+				return fmt.Errorf("convert ELF to TinyGo image: %w", cerr)
+			}
+			uploadData = converted
+			uploadName = strings.TrimSuffix(uploadName, filepath.Ext(uploadName)) + ".bin"
+			flashErase = true
+			log.Info().
+				Int("original_bytes", len(firmwareData)).
+				Int("converted_bytes", len(converted)).
+				Str("chip", chip.String()).
+				Msg("Converted TinyGo ELF to boot image")
+		}
+	} else if isELF {
 		chip := resolveFlashChip()
 		if chip == 0 {
 			// The spi-slave only relays to a C3, so default to C3 when the
@@ -1295,7 +1442,13 @@ func runMultiImage(opts *flashlib.FlasherOptions) error {
 	}
 
 	if flashOpts.app != "" {
-		images = append(images, imageToFlash{name: "app", path: flashOpts.app, offset: flashlib.PresetOffsetApp})
+		// TinyGo projects: the app is the complete image for 0x0 — no
+		// bootloader or partition table sits above it (wiki/tinygo-flash-path.md).
+		appOffset := flashlib.PresetOffsetApp
+		if detectedProjectType == project.ProjectTypeTinyGo {
+			appOffset = 0
+		}
+		images = append(images, imageToFlash{name: "app", path: flashOpts.app, offset: appOffset})
 	}
 
 	// Data-partition image (ESP32-S31): flashed at the fixed data partition
@@ -1353,8 +1506,6 @@ func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) er
 
 	log.Info().Int("total_bytes", totalSize).Msg("Multi-image flash")
 
-	flasher := flashlib.NewFlasher(opts)
-
 	for _, payload := range resolved {
 		log.Info().
 			Str("image", payload.name).
@@ -1363,30 +1514,41 @@ func flashImagesLocally(opts *flashlib.FlasherOptions, images []imageToFlash) er
 			Int("bytes", len(payload.data)).
 			Bool("converted", payload.converted).
 			Msg("Flashing")
+	}
 
-		progress := make(chan int, 10)
-		go func() {
-			for pct := range progress {
-				log.Info().Str("image", payload.name).Int("progress", pct).Msg("Flashing")
-			}
-		}()
+	// One session for the whole plan: a single connect, one attach/baud
+	// sequence, every image, one reset at the end — the esptool write_flash
+	// flow. Per-image sessions re-enumerated USB between images, and the
+	// races in those windows wedge the USB-Serial-JTAG console or lose the
+	// next image's bootloader sync (wiki/usb-wedge-after-successful-flash.md).
+	flasher := flashlib.NewFlasher(opts)
 
-		req := &flashlib.FlashRequest{
-			Port:     flashOpts.port,
-			Firmware: payload.data,
-			Offset:   payload.offset,
-			Progress: progress,
-			Chip:     resolveFlashChip(),
+	parts := make([]flashlib.FlashPart, 0, len(resolved))
+	for _, payload := range resolved {
+		parts = append(parts, flashlib.FlashPart{
+			Name:   payload.name,
+			Data:   payload.data,
+			Offset: payload.offset,
+		})
+	}
+
+	progress := make(chan int, 10)
+	go func() {
+		for pct := range progress {
+			log.Info().Int("progress", pct).Msg("Flashing")
 		}
+	}()
 
-		result := flasher.Flash(flashCtx(), req)
-		close(progress)
+	result := flasher.FlashParts(flashCtx(), &flashlib.FlashPartsRequest{
+		Port:     flashOpts.port,
+		Parts:    parts,
+		Progress: progress,
+		Chip:     resolveFlashChip(),
+	})
+	close(progress)
 
-		if !result.Success {
-			return fmt.Errorf("%s flash failed: %w", payload.name, result.Error)
-		}
-
-		log.Info().Str("image", payload.name).Msg("Flashed successfully")
+	if !result.Success {
+		return fmt.Errorf("flash failed: %w", result.Error)
 	}
 
 	log.Info().Msg("All images flashed successfully")
@@ -1433,6 +1595,21 @@ func runSingleImage(opts *flashlib.FlasherOptions, firmwarePath string) error {
 			return usageErrf("unknown preset: %s (use: bootloader, partitions, app)", flashOpts.preset)
 		}
 		log.Info().Str("preset", flashOpts.preset).Int("offset", offset).Msg("Resolved preset to offset")
+	}
+
+	// TinyGo projects: the firmware is the complete image for flash offset
+	// 0x0 — the ROM loads it directly, there is no bootloader or partition
+	// table above it — mirroring `tinygo flash`. An ELF artifact is converted
+	// with the TinyGo-aware converter; a .bin is already the exact image.
+	// The app preset offset (0x10000) is wrong for a single-image TinyGo app.
+	if detectedProjectType == project.ProjectTypeTinyGo {
+		payload, err := resolveFlashImage(firmwarePath)
+		if err != nil {
+			return err
+		}
+		data = payload.data
+		offset = 0
+		log.Info().Int("bytes", len(data)).Msg("TinyGo project: flashing single image at 0x0")
 	}
 
 	log.Info().Str("port", flashOpts.port).Str("chip", flashOpts.chip).Int("offset", offset).Msg("Creating flasher")
@@ -1654,7 +1831,13 @@ func buildMultiImageImages(flashFiles []project.FlashFile, extra []project.Extra
 		images = append(images, remoteImage{name: "partitions", path: flashOpts.partitions, offset: flashlib.PresetOffsetPartitions})
 	}
 	if flashOpts.app != "" {
-		images = append(images, remoteImage{name: "app", path: flashOpts.app, offset: flashlib.PresetOffsetApp})
+		// TinyGo projects: the app is the complete image for 0x0 — no
+		// bootloader or partition table sits above it (wiki/tinygo-flash-path.md).
+		appOffset := flashlib.PresetOffsetApp
+		if detectedProjectType == project.ProjectTypeTinyGo {
+			appOffset = 0
+		}
+		images = append(images, remoteImage{name: "app", path: flashOpts.app, offset: appOffset})
 	}
 
 	// Extra partitions keep their flash_args order and are flashed last.

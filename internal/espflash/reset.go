@@ -141,27 +141,53 @@ func tightReset(port serial.Port, delay time.Duration) {
 // release. After SetRTS(true) the USB device may disconnect; subsequent
 // ioctls may block on Linux's cdc_acm driver, so callers should run this
 // in a goroutine with a timeout.
-func usbJTAGSerialReset(port serial.Port) {
-	port.SetRTS(false) //nolint:errcheck
-	port.SetDTR(false) //nolint:errcheck // Idle
+//
+// It returns the first DTR/RTS write error: a failed write means the line
+// state may never have reached the chip — in particular the final
+// "EN released" write can be lost when the device re-enumerates mid-sequence,
+// leaving the chip held in reset while the USB-Serial-JTAG controller (which
+// is fixed-function and unaffected by SRST) keeps enumerating. That is the
+// wedge in wiki/usb-wedge-after-successful-flash.md, so callers must retry
+// the whole sequence on a reopened port instead of trusting the result
+// (esptool's ResetStrategy discipline).
+func usbJTAGSerialReset(port serial.Port) error {
+	var firstErr error
+	record := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	record(port.SetRTS(false))
+	record(port.SetDTR(false)) // Idle
 	time.Sleep(100 * time.Millisecond)
 
-	port.SetDTR(true)  //nolint:errcheck // IO0=LOW (bootloader mode)
-	port.SetRTS(false) //nolint:errcheck
+	record(port.SetDTR(true)) // IO0=LOW (bootloader mode)
+	record(port.SetRTS(false))
 	time.Sleep(100 * time.Millisecond)
 
 	// Trigger reset. Go through (1,1) instead of (0,0).
 	// USB device may disconnect here.
-	port.SetRTS(true)  //nolint:errcheck // EN=LOW (reset)
-	port.SetDTR(false) //nolint:errcheck
-	port.SetRTS(true)  //nolint:errcheck // Propagate DTR on RTS (Windows)
+	record(port.SetRTS(true)) // EN=LOW (reset)
+	record(port.SetDTR(false))
+	record(port.SetRTS(true)) // Propagate DTR on RTS (Windows)
 	time.Sleep(100 * time.Millisecond)
-	port.SetDTR(false) //nolint:errcheck
-	port.SetRTS(false) //nolint:errcheck // EN=HIGH (chip out of reset)
+	record(port.SetDTR(false))
+	record(port.SetRTS(false)) // EN=HIGH (chip out of reset)
+	return firstErr
 }
 
 // hardReset performs a hardware reset (chip restarts and runs user code).
-func hardReset(port serial.Port, usesUSB bool) {
+// It returns the first DTR/RTS write error: a failed write means the line
+// state may never have reached the chip, so callers must not assume the chip
+// was released from reset. The retry-on-disconnect discipline for USB
+// peripheral chips lives in Flasher.hardResetUSBResilient.
+func hardReset(port serial.Port, usesUSB bool) error {
+	var firstErr error
+	record := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
 	if usesUSB {
 		// Matches espflash::reset_after_flash for USB_SERIAL_JTAG_PID.
 		// The P4 native USB-Serial-JTAG peripheral latches the IO0 (DTR)
@@ -177,25 +203,26 @@ func hardReset(port serial.Port, usesUSB bool) {
 		//  5. sleep 100ms
 		//  6. RTS=false
 		time.Sleep(100 * time.Millisecond)
-		port.SetDTR(false) //nolint:errcheck // GPIO0=HIGH
+		record(port.SetDTR(false)) // GPIO0=HIGH
 		time.Sleep(100 * time.Millisecond)
-		port.SetRTS(true)  //nolint:errcheck // Reset (go through (1,1))
-		port.SetDTR(false) //nolint:errcheck // GPIO0=HIGH
-		port.SetRTS(true)  //nolint:errcheck
+		record(port.SetRTS(true)) // Reset (go through (1,1))
+		record(port.SetDTR(false))
+		record(port.SetRTS(true))
 		time.Sleep(100 * time.Millisecond)
-		port.SetRTS(false) //nolint:errcheck // Exit reset
-		return
+		record(port.SetRTS(false)) // Exit reset
+		return firstErr
 	}
 
 	// For non-USB devices: classic DTR/RTS reset sequence
-	port.SetRTS(true) //nolint:errcheck // EN=LOW (chip in reset)
+	record(port.SetRTS(true)) // EN=LOW (chip in reset)
 	time.Sleep(100 * time.Millisecond)
 	// Release DTR before exiting reset. Otherwise a leftover DTR=true
 	// from a prior operation holds IO0 LOW at reset exit and the chip
 	// boots into the download-mode bootloader instead of the
 	// application. Matches esptool.py HardReset.
-	port.SetDTR(false) //nolint:errcheck
-	port.SetRTS(false) //nolint:errcheck // EN=HIGH (chip out of reset)
+	record(port.SetDTR(false))
+	record(port.SetRTS(false)) // EN=HIGH (chip out of reset)
+	return firstErr
 }
 
 // String returns the string representation of the ResetMode.

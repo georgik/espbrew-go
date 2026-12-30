@@ -77,6 +77,10 @@ See [Device Configuration](#device-configuration) below for the `espbrew.toml` f
 # several boards attached espbrew probes each ESP port and picks the one whose
 # chip matches the project; a forced chip that meets a different board aborts
 # with a "chip mismatch" error instead of flashing the wrong board.
+# TinyGo projects are the exception to the split layout: the app is a single
+# image flashed at 0x0 (no bootloader/partition table), mirroring `tinygo
+# flash`; its chip is inferred from the build artifact. See
+# docs/flashing-implementation.md § TinyGo Projects.
 cd esp-idf-project
 idf.py build
 ./espbrew flash                # Local mode: flash a board on THIS machine

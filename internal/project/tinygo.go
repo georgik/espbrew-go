@@ -146,65 +146,166 @@ func (d *TinyGoDetector) FindBuildDir(dir string) (string, error) {
 	return "", os.ErrNotExist
 }
 
-// GetArtifacts returns paths to TinyGo build outputs
-// TinyGo produces ELF file (or .bin if converted) named after module
+// GetArtifacts returns the path to the TinyGo build output.
+//
+// TinyGo writes its output wherever the user pointed -o: commonly the
+// project root (default `tinygo build`) or a build/ subdirectory
+// (`tinygo build -o build/app.elf`). Both are scanned, plus one level of
+// nesting under build/, shallowest first.
+//
+// A valid ESP boot image .bin (the output of `tinygo build -o out.bin`,
+// magic 0xE9 with a known TinyGo chip_id) is preferred over an .elf: it is
+// the exact image `tinygo flash` writes at 0x0 and needs no conversion.
+// When an .elf with the same basename is NEWER than the .bin, the .bin is
+// stale and the .elf is returned instead — the flash path converts it with
+// the TinyGo-aware converter, which reproduces the .bin byte-for-byte.
 func (d *TinyGoDetector) GetArtifacts(buildDir string) (*BuildArtifacts, error) {
 	artifacts := &BuildArtifacts{
 		BuildDir: buildDir,
 	}
 
-	// Try to extract module name from go.mod
-	moduleName := d.extractModuleName(filepath.Join(buildDir, "go.mod"))
-	if moduleName != "" {
-		// Look for ELF file matching module name
-		elfPath := filepath.Join(buildDir, moduleName)
-		if fileExists(elfPath) {
-			artifacts.App = elfPath
-			return artifacts, nil
-		}
-	}
+	dirs := d.candidateDirs(buildDir)
 
-	// Fallback: find any ELF file in build directory
-	entries, err := os.ReadDir(buildDir)
-	if err != nil {
-		return artifacts, err
-	}
-
-	for _, entry := range entries {
-		if entry.IsDir() {
+	var elfs, bins []string
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
 			continue
 		}
-
-		// Skip test files and build artifacts
-		name := entry.Name()
-		if strings.HasSuffix(name, "_test.go") ||
-			strings.HasSuffix(name, ".go") ||
-			strings.HasSuffix(name, ".mod") ||
-			strings.HasSuffix(name, ".sum") ||
-			strings.HasSuffix(name, ".txt") {
-			continue
-		}
-
-		fullPath := filepath.Join(buildDir, name)
-		info, _ := entry.Info()
-
-		// Check if it's an ELF file (executable and large enough)
-		if info.Mode().Perm()&0111 != 0 && info.Size() > 10000 {
-			artifacts.App = fullPath
-			return artifacts, nil
-		}
-
-		// Also check for ELF magic without exec bit
-		data, err := os.ReadFile(fullPath)
-		if err == nil && len(data) > 4 {
-			if data[0] == 0x7F && data[1] == 'E' && data[2] == 'L' && data[3] == 'F' {
-				artifacts.App = fullPath
-				return artifacts, nil
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			p := filepath.Join(dir, entry.Name())
+			switch {
+			case strings.HasSuffix(entry.Name(), ".elf") && isELFFile(p):
+				elfs = append(elfs, p)
+			case strings.HasSuffix(entry.Name(), ".bin") && isTinyGoImageFile(p):
+				bins = append(bins, p)
+			case !strings.Contains(entry.Name(), ".") && isELFFile(p):
+				// Extension-less output: `tinygo build` without -o writes
+				// an ELF named after the module.
+				elfs = append(elfs, p)
 			}
 		}
 	}
 
+	moduleName := d.extractModuleName(filepath.Join(buildDir, "go.mod"))
+
+	// Prefer a module-name match, then the first candidate in shallowest-
+	// directory order.
+	pick := func(cands []string) string {
+		if moduleName != "" {
+			for _, p := range cands {
+				if strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)) == moduleName {
+					return p
+				}
+			}
+		}
+		if len(cands) > 0 {
+			return cands[0]
+		}
+		return ""
+	}
+
+	// A fresh .bin wins over its .elf sibling; a stale one loses.
+	if b := pick(bins); b != "" {
+		if sibling := elfSiblingFor(elfs, b); sibling == "" || !older(b, sibling) {
+			artifacts.App = b
+			return artifacts, nil
+		}
+	}
+	// No (fresh) .bin: fall back to the ELF; the flash path converts it.
+	if e := pick(elfs); e != "" {
+		artifacts.App = e
+		return artifacts, nil
+	}
+
 	return artifacts, nil
+}
+
+// candidateDirs returns the directories GetArtifacts scans, shallowest
+// first: the project root, then build/ and its immediate subdirectories.
+func (d *TinyGoDetector) candidateDirs(buildDir string) []string {
+	dirs := []string{buildDir}
+	sub := filepath.Join(buildDir, "build")
+	if dirExists(sub) {
+		dirs = append(dirs, sub)
+		if entries, err := os.ReadDir(sub); err == nil {
+			for _, e := range entries {
+				if e.IsDir() {
+					if p := filepath.Join(sub, e.Name()); dirExists(p) {
+						dirs = append(dirs, p)
+					}
+				}
+			}
+		}
+	}
+	return dirs
+}
+
+// elfSiblingFor returns the .elf with the same basename as binPath, or "".
+func elfSiblingFor(elfs []string, binPath string) string {
+	base := strings.TrimSuffix(filepath.Base(binPath), ".bin")
+	for _, p := range elfs {
+		if strings.TrimSuffix(filepath.Base(p), ".elf") == base {
+			return p
+		}
+	}
+	return ""
+}
+
+// older reports whether path a is strictly older than path b (by mtime).
+func older(a, b string) bool {
+	ai, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	return ai.ModTime().Before(bi.ModTime())
+}
+
+// isELFFile reports whether path starts with the ELF magic.
+func isELFFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var magic [4]byte
+	if _, err := f.Read(magic[:]); err != nil {
+		return false
+	}
+	return magic[0] == 0x7F && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F'
+}
+
+// isTinyGoImageFile reports whether path is an ESP boot image with a known
+// TinyGo chip_id: magic 0xE9 at offset 0 and the chip_id field (bytes
+// 12..14, little-endian) one of the TinyGo targets (esp32=0, c3=5, s3=9,
+// c6=13, h2=16, p4=18). This filters out unrelated .bin files while
+// accepting everything `tinygo build -o out.bin` produces.
+func isTinyGoImageFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var head [14]byte
+	if _, err := f.Read(head[:]); err != nil {
+		return false
+	}
+	if head[0] != 0xE9 {
+		return false
+	}
+	chipID := uint16(head[12]) | uint16(head[13])<<8
+	switch chipID {
+	case 0x0000, 0x0005, 0x0009, 0x000d, 0x0010, 0x0012:
+		return true
+	}
+	return false
 }
 
 // extractModuleName reads the module name from go.mod

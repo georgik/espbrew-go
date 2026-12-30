@@ -195,12 +195,25 @@ hanging:
   never enters download mode fails with
   `could not connect to <port> within 20s ... check the USB cable, or physically
   reconnect the board` — more retries will not help.
+- **Reset retries**: on native USB-Serial-JTAG boards the reset sequence is
+  re-run on the reopened port up to 3 times (esptool-style) when a line write
+  fails or the chip never answers sync — a lost "EN released" write would
+  otherwise leave the chip held in reset. Multi-image plans are written in a
+  **single session** (one connect, one reset at the end), minimising
+  USB re-enumeration cycles.
 - **Chip mismatch**: when the project's chip (from `sdkconfig`/`Cargo.toml`, or
   `--chip`) differs from the chip the port answers with, the flash aborts
   immediately with `chip mismatch: ESP32-S3 was requested but ESP32-C3 answered
   on <port>`. With several boards attached, espbrew probes each ESP port and
   picks the one matching the project chip; on a mismatch, pass `--port` for the
   right board.
+- **TinyGo projects**: the chip is inferred from the build artifact (ELF
+  machine type + section addresses, or the `.bin` header's chip_id) and used
+  for conversion and port selection. When it cannot be inferred, the flash
+  fails loudly with `TinyGo project: cannot determine the target chip ... pass
+  --chip` rather than flashing a wrong-format image. A TinyGo app is flashed
+  as a single image at 0x0 (no bootloader/partition table), mirroring
+  `tinygo flash` — see `docs/flashing-implementation.md` § TinyGo Projects.
 - **Interrupts**: the first SIGINT/SIGTERM cancels the flash and releases the
   serial port; a second signal force-exits.
 
