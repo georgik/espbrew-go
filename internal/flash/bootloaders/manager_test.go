@@ -1,6 +1,7 @@
 package bootloaders
 
 import (
+	"bytes"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -109,6 +110,56 @@ func TestDownloadAllBootloaders(t *testing.T) {
 
 			t.Logf("%s: %d bytes, source=%s", chip, len(data), info.Source)
 		})
+	}
+}
+
+func TestDownloadP4Bootloaders(t *testing.T) {
+	if testing.Short() {
+		t.Skip("Skipping download test in short mode")
+	}
+
+	tmpDir := t.TempDir()
+	mgr, err := NewManager(ManagerConfig{CacheDir: tmpDir})
+	if err != nil {
+		t.Fatalf("Failed to create manager: %v", err)
+	}
+
+	// The ESP32-P4 is revision-aware: rev >= 300 uses the v3 bootloader,
+	// older silicon uses v0. Both are downloaded from the espflash release
+	// pinned for P4 (see p4Version).
+	var v0, v3 []byte
+	for _, tc := range []struct {
+		name string
+		rev  int
+		dst  *[]byte
+	}{
+		{"rev0", 0, &v0},
+		{"rev301", 301, &v3},
+	} {
+		data, info, err := mgr.GetBootloader(chips.ChipESP32P4, tc.rev)
+		if err != nil {
+			t.Fatalf("Failed to download P4 bootloader (%s): %v", tc.name, err)
+		}
+		if len(data) == 0 {
+			t.Fatalf("Downloaded P4 bootloader is empty (%s)", tc.name)
+		}
+		if data[0] != 0xE9 {
+			t.Errorf("Invalid magic (%s): expected 0xE9, got 0x%02X", tc.name, data[0])
+		}
+		t.Logf("%s: %d bytes, file=%s, version=%s", tc.name, len(data), info.Name, info.Version)
+		*tc.dst = data
+	}
+
+	// The two revisions must be distinct files (revision-aware selection).
+	if bytes.Equal(v0, v3) {
+		t.Error("P4 rev 0 and rev 301 bootloaders are identical — revision-aware selection broken")
+	}
+
+	// Both revisions must be cached under their revision-aware filenames.
+	for _, name := range []string{"esp32p4-v0-bootloader.bin", "esp32p4-v3-bootloader.bin"} {
+		if _, err := os.Stat(filepath.Join(tmpDir, name)); err != nil {
+			t.Errorf("P4 bootloader not cached at %s: %v", name, err)
+		}
 	}
 }
 

@@ -16,8 +16,9 @@ import (
 // generate the partition table FROM it, so the table can never exceed the
 // declared flash.
 //
-// They use the ESP32-P4 because its bootloader is embedded in the binary —
-// the conversion runs fully offline, with no fixtures and no network.
+// They use the ESP32-P4 with a synthetic bootloader installed via the custom
+// path (installSyntheticP4Bootloader) — the conversion runs fully offline,
+// with no fixtures and no network.
 
 // p4SyntheticELF builds a minimal RISC-V ELF with one flash-mapped section,
 // enough for the converters to produce a partition table + app image.
@@ -84,6 +85,7 @@ func parsePartitionTable(t *testing.T, table []byte) []struct {
 // cannot declare (not 1/2/4/8/16/32/64/128 MB) fails fast with a clear error
 // instead of silently producing an image.
 func TestConvertELF_RejectsInvalidFlashSize(t *testing.T) {
+	installSyntheticP4Bootloader(t)
 	elf := p4SyntheticELF(t)
 
 	_, err := ConvertELFToESPImage(elf, chips.ChipESP32P4, 0, 3)
@@ -104,6 +106,7 @@ func TestConvertELF_RejectsInvalidFlashSize(t *testing.T) {
 // 4MB default produced a factory partition of 0x3f0000 at 0x10000, which
 // exceeds a 0x200000 chip and aborts the boot with "partition 2 invalid").
 func TestConvertELFToPartitionAndAppImage_FitsDeclaredFlashSize(t *testing.T) {
+	installSyntheticP4Bootloader(t)
 	elf := p4SyntheticELF(t)
 
 	blob, err := ConvertELFToPartitionAndAppImage(elf, chips.ChipESP32P4, 0, 2)
@@ -138,6 +141,7 @@ func TestConvertELFToPartitionAndAppImage_FitsDeclaredFlashSize(t *testing.T) {
 // g_rom_flashchip.chip_size, and thus the one partition-table verification
 // checks against — matches the explicit flash size.
 func TestConvertELFToESPImage_BootloaderDeclaresFlashSize(t *testing.T) {
+	installSyntheticP4Bootloader(t)
 	elf := p4SyntheticELF(t)
 
 	img, err := ConvertELFToESPImage(elf, chips.ChipESP32P4, 0, 2)

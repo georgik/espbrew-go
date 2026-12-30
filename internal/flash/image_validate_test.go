@@ -1,6 +1,7 @@
 package flash
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -16,13 +17,14 @@ import (
 // artifact must be rejected before upload instead of flashing
 // "successfully" and boot-looping the target.
 //
-// They are machine-independent: the ESP32-P4 bootloader is embedded, so the
-// conversions run offline with synthetic ELFs — no fixtures, no network.
+// They are machine-independent: the conversions run offline with synthetic
+// ELFs and a synthetic P4 bootloader — no fixtures, no network.
 
 // validateTestImages converts a synthetic P4 ELF and returns the bootloader
 // and app parts of the produced image.
 func validateTestImages(t *testing.T) (bootloader, app []byte) {
 	t.Helper()
+	installSyntheticP4Bootloader(t)
 	elf, err := testutil.SyntheticELF{
 		Entry:   0x40000100,
 		Machine: 243, // RISC-V
@@ -50,20 +52,12 @@ func validateTestImages(t *testing.T) (bootloader, app []byte) {
 }
 
 // TestValidateFlashImage_AcceptsValidImages: images produced by espbrew's own
-// builder (which guards the converters) and the embedded, real-world P4
-// bootloader all pass validation.
+// builder (which guards the converters) all pass validation.
 func TestValidateFlashImage_AcceptsValidImages(t *testing.T) {
 	bootloader, app := validateTestImages(t)
 
 	assert.NoError(t, ValidateFlashImage(bootloader), "builder-produced bootloader")
 	assert.NoError(t, ValidateFlashImage(app), "builder-produced app")
-
-	// The embedded P4 bootloader is a real-world image: it must validate too,
-	// which confirms the checksum algorithm against something other than
-	// espbrew's own output.
-	bl, err := espfmt.GetBootloader(espfmt.ChipESP32P4, espfmt.Xtal40MHz, 0)
-	require.NoError(t, err)
-	assert.NoError(t, ValidateFlashImage(bl), "embedded P4 bootloader")
 
 	// TinyGo images use the same header/checksum format.
 	tinygoELF, err := testutil.SyntheticELF{
@@ -132,6 +126,27 @@ func TestValidateFlashImage_SkipsNonESPImages(t *testing.T) {
 	// Empty and tiny inputs.
 	assert.NoError(t, ValidateFlashImage(nil))
 	assert.NoError(t, ValidateFlashImage([]byte{0xE9}))
+}
+
+// TestValidateFlashImage_P4BootloaderGroundTruth confirms the checksum
+// algorithm against real-world images other than espbrew's own output: both
+// revision variants of the downloaded ESP32-P4 bootloader must validate.
+// (This class of check also caught the .gitattributes line-ending corruption
+// of the previously embedded binaries — see wiki/handover.md.)
+//
+// It needs network access (the bootloaders are downloaded from espflash on
+// first use), so it is opt-in:
+//
+//	ESPBREW_P4_BOOTLOADER_GROUNDTRUTH=1 go test ./internal/flash -run GroundTruth
+func TestValidateFlashImage_P4BootloaderGroundTruth(t *testing.T) {
+	if os.Getenv("ESPBREW_P4_BOOTLOADER_GROUNDTRUTH") == "" {
+		t.Skip("set ESPBREW_P4_BOOTLOADER_GROUNDTRUTH=1 to run the P4 bootloader ground-truth test (downloads from espflash)")
+	}
+	for _, rev := range []int{0, 301} {
+		bl, err := espfmt.GetBootloader(espfmt.ChipESP32P4, espfmt.Xtal40MHz, rev)
+		require.NoError(t, err, "revision %d", rev)
+		assert.NoError(t, ValidateFlashImage(bl), "downloaded P4 bootloader rev %d", rev)
+	}
 }
 
 // TestValidateFlashImage_RejectsZeroSegments: a header declaring no segments

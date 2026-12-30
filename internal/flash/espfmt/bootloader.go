@@ -69,12 +69,6 @@ func GetBootloaderManager() (*bootloaders.Manager, error) {
 	return defaultManager, nil
 }
 
-// GetEmbeddedBootloader is deprecated; use GetBootloader instead
-// Kept for backward compatibility
-func GetEmbeddedBootloader(chip Chip, xtalFreq XtalFrequency) ([]byte, error) {
-	return GetBootloader(chip, xtalFreq, 0)
-}
-
 // PatchBootloaderFlashConfig rewrites the 24-byte bootloader header's
 // flash-config byte (offset 3) so the bootloader reads the SPI flash at the
 // requested frequency.

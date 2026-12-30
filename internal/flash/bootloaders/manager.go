@@ -18,6 +18,14 @@ import (
 const (
 	// Default bootloader version from espflash
 	defaultVersion = "v3.0.0"
+	// p4Version pins the ESP32-P4 download to an espflash release that ships
+	// the revision-aware bootloaders (esp32p4-v0/v3-bootloader.bin). Releases
+	// up to v4.0.x — including defaultVersion — ship only a single,
+	// non-revision-aware esp32p4-bootloader.bin, which cannot serve the v0/v3
+	// silicon split. The v4.7.0 files are byte-identical (SHA256-verified) to
+	// the bootloaders espbrew used to embed, so this pin changes provenance,
+	// not content.
+	p4Version = "v4.7.0"
 	// espflash GitHub raw content URL (note: repo is esp-rs/espflash)
 	baseURL = "https://raw.githubusercontent.com/esp-rs/espflash/%s/espflash/resources/bootloaders"
 )
@@ -29,7 +37,7 @@ type BootloaderInfo struct {
 	Version     string `json:"version"`
 	SHA256      string `json:"sha256"`
 	Size        int64  `json:"size"`
-	Source      string `json:"source"` // "embedded", "cached", "custom", "downloaded"
+	Source      string `json:"source"` // "cached", "custom", "downloaded"
 	LastUpdated string `json:"last_updated"`
 }
 
@@ -58,7 +66,32 @@ var bootloaderFiles = map[chips.Chip]string{
 	chips.ChipESP32C2:  "esp32c2-bootloader.bin",
 	chips.ChipESP32C5:  "esp32c5-bootloader.bin",
 	chips.ChipESP32C61: "esp32c61-bootloader.bin",
-	chips.ChipESP32P4:  "esp32p4-v0-bootloader.bin",
+}
+
+// bootloaderFilename returns the espflash bootloader filename for a chip.
+// The ESP32-P4 is revision-aware silicon: rev >= 3.0 must boot from the v3
+// bootloader (built with CONFIG_ESP32P4_REV_MIN_300) while older silicon uses
+// v0, mirroring espflash's default_bootloader(). For every other chip the
+// revision is ignored.
+func bootloaderFilename(chip chips.Chip, revision int) (string, bool) {
+	if chip == chips.ChipESP32P4 {
+		if revision >= 300 {
+			return "esp32p4-v3-bootloader.bin", true
+		}
+		return "esp32p4-v0-bootloader.bin", true
+	}
+	name, ok := bootloaderFiles[chip]
+	return name, ok
+}
+
+// versionFor returns the espflash release a chip's bootloader is downloaded
+// from. Only the ESP32-P4 needs the revision-aware v4.7.0 resources; every
+// other chip keeps the manager's configured (default) version.
+func (m *Manager) versionFor(chip chips.Chip) string {
+	if chip == chips.ChipESP32P4 {
+		return p4Version
+	}
+	return m.version
 }
 
 // Manager handles bootloader discovery, caching, and downloading
@@ -108,35 +141,15 @@ func NewManager(config ManagerConfig) (*Manager, error) {
 //
 // The ESP32-P4 is revision-aware silicon: silicon rev >= 3.0 must boot from the
 // esp32p4-v3 bootloader (built with CONFIG_ESP32P4_REV_MIN_300) while rev < 3.0
-// uses esp32p4-v0. We embed both and select by revision, mirroring espflash's
-// default_bootloader(). For every other chip the revision is ignored.
+// uses esp32p4-v0. The revision-aware filenames are downloaded from the espflash
+// release pinned in p4Version, mirroring espflash's default_bootloader(). For
+// every other chip the revision is ignored.
 //
 // It checks in this order:
 // 1. Custom path (if set via SetCustomPath)
-// 2. Embedded P4 variant (rev-aware)
-// 3. Local cache
-// 4. Downloads from GitHub
+// 2. Local cache (keyed by the revision-aware filename)
+// 3. Downloads from GitHub
 func (m *Manager) GetBootloader(chip chips.Chip, revision int) ([]byte, *BootloaderInfo, error) {
-	// ESP32-P4: use the embedded, revision-aware variant. This avoids a network
-	// fetch entirely and guarantees the correct v0/v3 selection for the silicon.
-	if chip == chips.ChipESP32P4 {
-		if data, ok := embeddedP4Bootloader(revision); ok {
-			name := "esp32p4-v0-bootloader.bin"
-			if revision >= 300 {
-				name = "esp32p4-v3-bootloader.bin"
-			}
-			info := &BootloaderInfo{
-				Name:        name,
-				Chip:        chipToString(chip),
-				Source:      "embedded",
-				Size:        int64(len(data)),
-				LastUpdated: timestamp(),
-			}
-			return data, info, nil
-		}
-		return nil, nil, fmt.Errorf("no embedded ESP32-P4 bootloader for revision %d", revision)
-	}
-
 	m.mu.RLock()
 	customPath, hasCustom := m.customPaths[chip]
 	m.mu.RUnlock()
@@ -156,7 +169,7 @@ func (m *Manager) GetBootloader(chip chips.Chip, revision int) ([]byte, *Bootloa
 		return data, info, nil
 	}
 
-	filename, ok := bootloaderFiles[chip]
+	filename, ok := bootloaderFilename(chip, revision)
 	if !ok {
 		return nil, nil, fmt.Errorf("no bootloader available for chip: %v", chip)
 	}
@@ -170,8 +183,9 @@ func (m *Manager) GetBootloader(chip chips.Chip, revision int) ([]byte, *Bootloa
 	}
 
 	// Download from GitHub
-	log.Info().Str("chip", chipToString(chip)).Msg("Downloading bootloader")
-	data, err := m.downloadBootloader(filename, cachedPath)
+	version := m.versionFor(chip)
+	log.Info().Str("chip", chipToString(chip)).Str("version", version).Msg("Downloading bootloader")
+	data, err := m.downloadBootloader(filename, cachedPath, version)
 	if err != nil {
 		return nil, nil, fmt.Errorf("download bootloader: %w", err)
 	}
@@ -179,7 +193,7 @@ func (m *Manager) GetBootloader(chip chips.Chip, revision int) ([]byte, *Bootloa
 	info := &BootloaderInfo{
 		Name:        filename,
 		Chip:        chipToString(chip),
-		Version:     m.version,
+		Version:     version,
 		Source:      "downloaded",
 		Size:        int64(len(data)),
 		LastUpdated: timestamp(),
@@ -189,21 +203,6 @@ func (m *Manager) GetBootloader(chip chips.Chip, revision int) ([]byte, *Bootloa
 	m.saveMetadata(filename, info)
 
 	return data, info, nil
-}
-
-// embeddedP4Bootloader returns the embedded ESP32-P4 bootloader selected by
-// chip revision: rev >= 300 uses the v3 variant, rev < 300 uses v0. The second
-// return value reports whether a variant was found.
-func embeddedP4Bootloader(revision int) ([]byte, bool) {
-	name := "esp32p4-v0-bootloader.bin"
-	if revision >= 300 {
-		name = "esp32p4-v3-bootloader.bin"
-	}
-	data, err := P4Bootloaders.ReadFile(name)
-	if err != nil {
-		return nil, false
-	}
-	return data, true
 }
 
 // SetCustomPath sets a custom path for a specific chip's bootloader
@@ -252,9 +251,10 @@ func (m *Manager) loadFromCache(path string, chip chips.Chip) ([]byte, *Bootload
 	return data, info
 }
 
-// downloadBootloader downloads a bootloader from GitHub
-func (m *Manager) downloadBootloader(filename, destPath string) ([]byte, error) {
-	url := fmt.Sprintf("%s/%s", fmt.Sprintf(baseURL, m.version), filename)
+// downloadBootloader downloads a bootloader from GitHub at the given espflash
+// release (see versionFor).
+func (m *Manager) downloadBootloader(filename, destPath, version string) ([]byte, error) {
+	url := fmt.Sprintf("%s/%s", fmt.Sprintf(baseURL, version), filename)
 	log.Debug().Str("url", url).Msg("Downloading bootloader from URL")
 
 	resp, err := m.httpClient.Get(url)
@@ -315,8 +315,8 @@ func (m *Manager) CachePath() string {
 }
 
 // GetInfo returns metadata about a cached bootloader
-func (m *Manager) GetInfo(chip chips.Chip) (*BootloaderInfo, error) {
-	filename, ok := bootloaderFiles[chip]
+func (m *Manager) GetInfo(chip chips.Chip, revision int) (*BootloaderInfo, error) {
+	filename, ok := bootloaderFilename(chip, revision)
 	if !ok {
 		return nil, fmt.Errorf("no bootloader available for chip: %v", chip)
 	}
