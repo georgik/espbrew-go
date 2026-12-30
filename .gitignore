@@ -25,4 +25,5 @@ Thumbs.db
 # Local configuration files
 espbrew.toml
 
+repos/
 wiki/

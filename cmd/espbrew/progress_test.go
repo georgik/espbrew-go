@@ -77,19 +77,20 @@ func TestResolveProgressMode(t *testing.T) {
 			if tc.setEnv {
 				os.Setenv("ESPBREW_PROGRESS", tc.env)
 			}
+			// Every case runs inside withCIEnv, which snapshots and clears all
+			// known CI env keys first: without it, the ambient CI environment
+			// (GITHUB_ACTIONS/CI on a runner) leaks into ciModeEnabled() and
+			// breaks the TTY->bar cases when the suite runs inside a pipeline.
+			env := map[string]string(nil)
 			if tc.setCI {
-				withCIEnv(t, map[string]string{"CI": "true"}, func() {
-					if tc.setTTY {
-						isStdoutTTY = func() bool { return tc.tty }
-					}
-					assert.Equal(t, tc.want, resolveProgressMode())
-				})
-				return
+				env = map[string]string{"CI": "true"}
 			}
-			if tc.setTTY {
-				isStdoutTTY = func() bool { return tc.tty }
-			}
-			assert.Equal(t, tc.want, resolveProgressMode())
+			withCIEnv(t, env, func() {
+				if tc.setTTY {
+					isStdoutTTY = func() bool { return tc.tty }
+				}
+				assert.Equal(t, tc.want, resolveProgressMode())
+			})
 		})
 	}
 }
